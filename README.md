@@ -33,11 +33,23 @@ and let AI agents use the same library through an MCP server.
 - **Moved files are found again automatically**: by folder structure, or by file
   name and size anywhere under the library (also when another tool reorganized
   the folders). Two models with the same file name are never mixed up.
-- **Organize files into folders**: `<Library>\<Project>\Models\<Category>` and
-  `<Library>\<Project>\Textures\<Category>\<Texture>`; files outside the
-  library folder are copied, inside it moved; undo available.
-  Source images move with their model into `<Category>\<model>_sources\`;
-  a file already in the folder of any of its categories stays where it is.
+- **Organize files into folders** gives every standalone model a home under
+  `<Project>/Assets/<Category>/<Asset>/`, with sibling `Models/` and `Textures/`
+  folders. Independent texture sets use `<Project>/Textures/<Category>/<Texture>/`.
+  Model and reference paths outside the new layout remain available. Independent
+  textures already inside the library are moved. Undo is available.
+- **Asset sets** share a folder under `<Project>/Sets/<Asset set>/`. Models go
+  in `Models/`, while material maps go in `Textures/<asset>/`. Set membership is
+  editable in the asset inspector. Catalogisti recognizes the existing Mindflower
+  Teal and Burgundy armour sets. Use **Organize files into folders** to apply
+  the layout. Check **Organize asset sets only** to limit the run. The catalog links
+  to the organized copies, and original paths stay available for saved workflows
+  and other apps. Embedded GLB maps are exported at their original resolution.
+- **Modly MCP** generates a textured GLB from a reference image. Set the model
+  name, destination project, optional asset set and target triangles. The
+  workflow uses Hunyuan Shape 2.1, Optimize Mesh and TRELLIS.2 Texture Mesh
+  (1024 texture resolution and 2048 px atlas). Catalogisti verifies the final
+  triangle count and adds the model for review.
 - **Ready vs unapproved**: Models/Textures and the category tree list approved
   assets; everything else is under Unapproved. Filter models by triangle count.
 - **Tags**: hover a tag to delete it, `+` to add; typing suggests existing tags
@@ -84,6 +96,10 @@ npm start
 
 Build the portable exe yourself with `npm run dist` (output in `dist/`).
 
+For generation, open Modly with Hunyuan Shape 2.1 and TRELLIS.2 installed.
+Catalogisti finds the installed `modly-cli-mcp` package under the npm prefix
+or uses `MODLY_MCP_ENTRY` when set to its absolute `server.mjs` path.
+
 ## MCP server for agents
 
 Click **Agents** in the app to copy the exact configuration. It looks like:
@@ -106,7 +122,8 @@ Node.js must be on the PATH. Tools:
 | --- | --- |
 | `catalog_summary` | Counts, assets needing fixes, open requests |
 | `list_sources` | Folders the library reads from |
-| `search_assets` | Search by text, `tags` (all), `any_tags`, kind, category, review, `needs_fix` |
+| `search_assets` | Search by text, `tags` (all), `any_tags`, kind, category, project, `asset_set`, review, `needs_fix` |
+| `list_asset_sets` | Set names and asset counts by project |
 | `get_asset` | Full record: file, maps, triangles, source image/prompt, versions, review notes |
 | `find_or_request` | Find a usable asset for a need; if none, open a request with instructions |
 | `list_tags`, `list_categories` | Reuse existing tags and categories |
@@ -118,8 +135,10 @@ Node.js must be on the PATH. Tools:
 | `clean_model` | Report or remove loose floating pieces and fill small holes in a .glb (dry run by default) |
 | `delete_asset` | Remove from the catalog (the file stays on disk) |
 
-New models are generated with the Modly MCP (image-to-3D), reduced to the
-triangle budget, exported as GLB and registered with `add_asset`.
+Pass `project` and `asset_set` to `add_asset` for a set member. Use
+`get_asset` to read the current model, source and texture paths, including
+`texture_files` for maps exported from the model. Reconnect the Catalogisti MCP
+client after updating the app to refresh the tool schemas.
 
 ## Tests
 

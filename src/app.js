@@ -11,6 +11,8 @@
   const state = { view: "all", kind: "", category: "", project: "", tag: "", selected: null, limit: PAGE, mapView: "albedo" };
   const thumbFailed = new Set();
   let thumbBusy = false;
+  let modlyImage = null;
+  let modlyRunning = false;
 
   function el(tag, props = {}, ...children) {
     const n = document.createElement(tag);
@@ -90,11 +92,12 @@
       if (state.kind && a.kind !== state.kind) return false;
       if (state.category && !cats(a).includes(state.category)) return false;
       if (state.project && a.project !== state.project) return false;
+      if (state.assetSet && a.asset_set?.toLowerCase() !== state.assetSet.toLowerCase()) return false;
       if (state.source && !inSource(a)) return false;
       if (state.tag && !(a.tags || []).includes(state.tag)) return false;
       if (tags.length && !tags.every((t) => (a.tags || []).some((x) => x.startsWith(t)))) return false;
       if (words.length) {
-        const hay = [a.name, a.id, ...cats(a), a.project, a.folder, ...(a.tags || []), a.review?.notes, a.file].join(" ").toLowerCase();
+        const hay = [a.name, a.id, ...cats(a), a.project, a.folder, a.asset_set, ...(a.tags || []), a.review?.notes, a.file].join(" ").toLowerCase();
         if (!words.every((w) => hay.includes(w))) return false;
       }
       return true;
@@ -141,8 +144,16 @@
   }
 
   function setFilter(patch) {
-    Object.assign(state, { view: "all", kind: "", category: "", project: "", tag: "", source: "", sourcePath: null }, patch, { limit: PAGE });
+    Object.assign(state, { view: "all", kind: "", category: "", project: "", assetSet: "", tag: "", source: "", sourcePath: null }, patch, { limit: PAGE });
     renderAll();
+  }
+
+  function setChoices(project) {
+    const names = new Map();
+    for (const a of lib.assets) {
+      if (a.asset_set && a.project === project) names.set(a.asset_set.toLowerCase(), a.asset_set);
+    }
+    return [...names.values()].sort().map((value) => el("option", { value }));
   }
 
   function renderSidebar() {
@@ -158,7 +169,7 @@
       ["remove", "Marked for removal", A.filter((a) => decision(a) === "remove").length, "#f0786a"],
       ["requests", "Generation requests", openReq, "#f472b6"],
     ];
-    const nothingElse = !state.kind && !state.category && !state.project && !state.tag && !state.source;
+    const nothingElse = !state.kind && !state.category && !state.project && !state.assetSet && !state.tag && !state.source;
     $("views").replaceChildren(...views.map(([v, label, n, color]) =>
       navItem(label, n, state.view === v && nothingElse, () => setFilter({ view: v }), { color })));
 
@@ -181,7 +192,18 @@
     const projects = new Map();
     for (const a of A) projects.set(a.project, (projects.get(a.project) || 0) + 1);
     $("projects").replaceChildren(...[...projects.entries()].sort((x, y) => x[0].localeCompare(y[0])).map(([p, n]) =>
-      navItem(p, n, state.project === p, () => setFilter({ project: p }), { color: "#57c485" })));
+      navItem(p, n, state.project === p && !state.assetSet, () => setFilter({ project: p }), { color: "#57c485" })));
+    const sets = new Map();
+    for (const a of A) {
+      if (!a.asset_set) continue;
+      const key = a.project + "\0" + a.asset_set.toLowerCase();
+      if (!sets.has(key)) sets.set(key, { project: a.project, assetSet: a.asset_set, count: 0 });
+      sets.get(key).count++;
+    }
+    $("sets-section").hidden = !sets.size;
+    $("asset-sets").replaceChildren(...[...sets.values()].sort((x, y) => x.assetSet.localeCompare(y.assetSet)).map(({ project, assetSet, count }) =>
+      navItem(assetSet, count, state.project === project && state.assetSet?.toLowerCase() === assetSet.toLowerCase(),
+        () => { $("query").value = ""; setFilter({ project, assetSet }); }, { color: "#e4b663" })));
 
     renderSources();
     $("tag-cloud").replaceChildren(...tagCounts("").slice(0, 30).map(({ tag }) =>
@@ -238,12 +260,16 @@
   }
 
   async function fillOrganize() {
-    const p = await call(api.organizePlan);
+    const setsOnly = $("org-sets-only").checked;
+    const p = await call(api.organizePlan, setsOnly);
+    if (setsOnly !== $("org-sets-only").checked) return;
     $("org-root").textContent = p.root;
-    $("org-plan").textContent = p.move + p.copy
-      ? p.assets + " asset(s): " + p.move + " file(s) moved, " + p.copy + " file(s) copied into the library folder."
+    $("org-plan").textContent = p.move + p.copy + p.exported
+      ? p.assets + " assets · " + p.move + " moves · " + p.copy + " copies · " + p.exported + " embedded maps to export"
       : "Everything is already in place.";
-    $("org-ok").disabled = !(p.move + p.copy);
+    $("org-skipped").hidden = !p.skipped.length;
+    $("org-skipped").textContent = p.skipped.map((item) => base(item.file) + " (" + item.reason + ")").join(", ");
+    $("org-ok").disabled = !(p.move + p.copy + p.exported);
     $("org-undo").hidden = !p.canUndo;
   }
 
@@ -255,11 +281,66 @@
     dlg.onclose = async () => {
       if (dlg.returnValue !== "ok") return;
       say("Organizing files…");
-      const r = await call(api.organizeRun);
-      say("Organized: " + r.moved + " file(s) moved, " + r.copied + " copied into " + r.root + ". Undo is in the same dialog.");
+      const r = await call(api.organizeRun, $("org-sets-only").checked);
+      say("Organized " + r.moved + " moves, " + r.copied + " copies and " + r.exported + " exported texture maps.");
       await reload();
       renderInspector(true);
     };
+  }
+
+  function pickModlyImage(file) {
+    modlyImage = file;
+    $("modly-image-name").textContent = file ? base(file) : "PNG, JPG or WebP";
+    $("modly-image-name").title = file || "";
+    $("modly-start").disabled = !file;
+  }
+
+  function openModly() {
+    const current = selectedAsset();
+    const projects = [...new Set(lib.assets.map((a) => a.project).filter(Boolean))].sort();
+    $("modly-projects").replaceChildren(...projects.map((value) => el("option", { value })));
+    $("modly-project").value = state.project || current?.project || (projects.includes("Mindflower") ? "Mindflower" : projects[0]) || "Unsorted";
+    $("modly-sets").replaceChildren(...setChoices($("modly-project").value));
+    $("modly-set").value = state.assetSet || (current?.project === $("modly-project").value ? current.asset_set : "") || "";
+    const category = current?.kind === "model" ? cats(current)[0] : "Other";
+    $("modly-category").replaceChildren(...[...new Set([...info.categories.model, category])].map((value) => el("option", { value }, value)));
+    $("modly-category").value = category;
+    $("modly-name").value = "";
+    $("modly-target").value = current?.source?.budget || 8000;
+    $("modly-status").textContent = "";
+    $("modly-progress").hidden = true;
+    const reference = current?.kind === "model" ? current.source?.image : null;
+    pickModlyImage(reference && /\.(png|jpe?g|webp)$/i.test(reference) ? reference : null);
+    $("dlg-modly").showModal();
+  }
+
+  async function generateWithModly(event) {
+    event.preventDefault();
+    if (!modlyImage || modlyRunning) return;
+    const options = {
+      image: modlyImage, name: $("modly-name").value, project: $("modly-project").value,
+      asset_set: $("modly-set").value, category: $("modly-category").value, target: $("modly-target").valueAsNumber,
+    };
+    modlyRunning = true;
+    const fields = [...$("modly-form").querySelectorAll("input, select, button")];
+    for (const field of fields) field.disabled = true;
+    try {
+      const asset = await api.modlyGenerate(options);
+      $("dlg-modly").close();
+      await reload();
+      $("query").value = "";
+      $("tris-filter").value = "";
+      setFilter({ project: asset.project, assetSet: asset.asset_set || "" });
+      select(asset.id);
+      say("Added " + asset.name + " · " + fmt.format(asset.triangles) + " / " + fmt.format(options.target) + " target triangles");
+    } catch (error) {
+      $("modly-status").textContent = error.message;
+    } finally {
+      modlyRunning = false;
+      $("modly-progress").hidden = true;
+      for (const field of fields) field.disabled = false;
+      $("modly-start").disabled = !modlyImage;
+    }
   }
 
   function confirmClearLibrary() {
@@ -281,6 +362,7 @@
   function renderChips() {
     const chips = [];
     if (state.project) chips.push(["Project: " + state.project, { project: "" }]);
+    if (state.assetSet) chips.push([state.assetSet, { assetSet: "" }]);
     if (state.source) chips.push(["Source: " + (state.sourcePath ? base(state.sourcePath) : state.source), { source: "", sourcePath: null }]);
     if (state.tag) chips.push(["#" + state.tag, { tag: "" }]);
     if (state.category) chips.push([state.category, { category: "" }]);
@@ -290,6 +372,7 @@
     const crumb = [state.view === "all" ? (state.kind ? (state.kind === "model" ? "Models" : "Textures") : "All assets") : $("views").querySelector('[aria-pressed="true"] span:not(.dot)')?.textContent || state.view];
     if (state.category) crumb.push(state.category);
     if (state.project) crumb.push(state.project);
+    if (state.assetSet) crumb.push(state.assetSet);
     if (state.tag) crumb.push("#" + state.tag);
     $("crumb").textContent = crumb.join(" / ");
   }
@@ -362,6 +445,8 @@
     $("insp-kind").className = "kind-badge " + a.kind;
     $("act-clean").hidden = !(a.kind === "model" && /\.glb$/i.test(a.file));
     if (document.activeElement !== $("insp-name")) $("insp-name").value = a.name;
+    if (document.activeElement !== $("insp-set")) $("insp-set").value = a.asset_set || "";
+    $("set-names").replaceChildren(...setChoices(a.project));
     renderCategories(a);
     renderDupBanner(a);
     if (resetPreview) renderPreview(a);
@@ -672,6 +757,9 @@
       add("Triangles", fmt.format(a.triangles || 0) + (budget ? " / budget " + fmt.format(budget) : ""), budget && a.triangles > budget ? "over" : "");
       if (a.bounds) add("Size (m)", a.bounds.map((x) => x.toFixed(2)).join(" × "));
       add("Textures", textureSummary(a), a.embedded_images ? "" : "over");
+      const maps = Object.entries(a.texture_files || {});
+      if (maps.length) add("Exported maps", el("span", {}, ...maps.map(([name, file]) =>
+        el("a", { href: "#", style: "display:block", onclick: (e) => { e.preventDefault(); api.showInFolder(file); } }, name))));
     } else {
       add("Maps", Object.keys(a.maps || {}).join(", "));
       if (a.pixel_size) add("Pixels", a.pixel_size.join(" × "));
@@ -917,6 +1005,23 @@
     $("mcp-close").addEventListener("click", () => $("dlg-mcp").close());
     $("btn-clear").addEventListener("click", confirmClearLibrary);
     $("btn-organize").addEventListener("click", openOrganize);
+    $("org-sets-only").addEventListener("change", fillOrganize);
+    $("btn-modly").addEventListener("click", openModly);
+    $("modly-project").addEventListener("input", () => $("modly-sets").replaceChildren(...setChoices($("modly-project").value.trim())));
+    $("modly-image").addEventListener("click", async () => {
+      const file = await call(api.modlyPickImage);
+      if (file) pickModlyImage(file);
+    });
+    $("modly-form").addEventListener("submit", generateWithModly);
+    $("modly-close").addEventListener("click", () => $("dlg-modly").close());
+    $("dlg-modly").addEventListener("cancel", (e) => { if (modlyRunning) e.preventDefault(); });
+    api.onModlyProgress(({ stage, progress, detail }) => {
+      const bar = $("modly-progress");
+      bar.hidden = false;
+      if (typeof progress === "number") bar.value = progress;
+      else bar.removeAttribute("value");
+      $("modly-status").textContent = detail ? stage + " · " + detail : stage;
+    });
     $("org-change").addEventListener("click", async () => { const r = await call(api.organizeRoot); if (r) fillOrganize(); });
     $("org-undo").addEventListener("click", async () => {
       $("dlg-organize").close();
@@ -938,6 +1043,14 @@
       const a = selectedAsset(); if (!a || !$("insp-name").value.trim()) return;
       Object.assign(a, await call(api.updateAsset, a.id, { name: $("insp-name").value }));
       renderGrid();
+    });
+    $("insp-set").addEventListener("change", async () => {
+      const a = selectedAsset();
+      if (!a) return;
+      Object.assign(a, await call(api.updateAsset, a.id, { asset_set: $("insp-set").value }));
+      renderSidebar();
+      renderGrid();
+      say("Asset set updated. Use Organize files into folders to apply the layout.");
     });
     $("review").addEventListener("submit", (e) => { e.preventDefault(); flushReview(); });
     $("notes").addEventListener("input", () => saveReviewSoon(700));

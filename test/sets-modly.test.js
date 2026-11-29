@@ -1,0 +1,113 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const store = require("../mcp/store");
+const { runWorkflow } = require("../mcp/modly");
+
+function fixture(dir, name, triangles) {
+  const file = path.join(dir, name);
+  const json = JSON.stringify({
+    asset: { version: "2.0" }, buffers: [{ byteLength: 4 }], bufferViews: [{ buffer: 0, byteLength: 4 }],
+    images: [{ mimeType: "image/png", bufferView: 0 }], textures: [{ source: 0 }],
+    materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+    accessors: [{ count: triangles * 3 }, { count: triangles * 3 }],
+  });
+  const body = Buffer.from(json.padEnd(Math.ceil(json.length / 4) * 4));
+  const glb = Buffer.alloc(28 + body.length + 4);
+  glb.write("glTF");
+  glb.writeUInt32LE(2, 4);
+  glb.writeUInt32LE(glb.length, 8);
+  glb.writeUInt32LE(body.length, 12);
+  glb.write("JSON", 16);
+  body.copy(glb, 20);
+  glb.writeUInt32LE(4, 20 + body.length);
+  glb.write("BIN\0", 24 + body.length);
+  glb.write("maps", 28 + body.length);
+  fs.writeFileSync(file, glb);
+  return file;
+}
+
+async function test() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "catalogisti-set-test-"));
+  try {
+    const root = path.join(dir, "library");
+    const workspace = path.join(dir, "workspace");
+    fs.mkdirSync(workspace);
+    store.setDataDir(path.join(dir, "data"));
+    const lib = store.emptyLibrary();
+    lib.settings = { library_root: root };
+    const teal = fixture(workspace, "teal_boot.glb", 7000);
+    const chest = store.addAsset(lib, { file: teal, project: "Mindflower", category: "Armor" });
+    const lantern = store.addAsset(lib, { file: fixture(workspace, "lamp.glb", 1200), project: "Mindflower", category: "Props" });
+    const map = path.join(workspace, "paint.png");
+    fs.writeFileSync(map, "paint");
+    const set = "Teal Steampunk Armour Set";
+    store.addAsset(lib, { file: map, project: "Mindflower", kind: "texture", asset_set: set });
+    assert.equal(store.search(lib, { project: "Mindflower", asset_set: set.toLowerCase() }).total, 2);
+    const result = store.organizeLibrary(lib);
+    assert.equal(result.exported, 2);
+    assert.ok(chest.file.startsWith(path.join(root, "Mindflower", "Sets", set, "Models") + path.sep));
+    assert.ok(lantern.file.startsWith(path.join(root, "Mindflower", "Assets", "Props", lantern.name, "Models") + path.sep));
+    assert.equal(fs.readFileSync(chest.texture_files["base_color.png"], "utf8"), "maps");
+    assert.equal(fs.readFileSync(lantern.texture_files["base_color.png"], "utf8"), "maps");
+    assert.ok(fs.existsSync(teal), "legacy Modly references still work");
+    assert.equal(store.planOrganize(lib).length, 0);
+    assert.equal(store.listAssetSets(lib, "Mindflower")[0].exported_maps, 1);
+    const textureFiles = Object.values(chest.texture_files);
+    store.undoOrganize(lib);
+    assert.equal(chest.file, teal);
+    assert.ok(textureFiles.every((file) => !fs.existsSync(file)));
+    store.save(lib);
+
+    const image = path.join(workspace, "front.png");
+    fs.writeFileSync(image, "reference");
+    const shape = path.basename(fixture(workspace, "shape.glb", 19000));
+    const textured = path.basename(fixture(workspace, "textured.glb", 6500));
+    const messages = [];
+    const mcp = { async call(tool, args) {
+      messages.push({ tool, args });
+      switch (tool) {
+        case "modly.config.paths.get": return { paths: { workspace_dir: workspace } };
+        case "modly.workflowRun.createFromImage":
+          return { run: { runId: args.modelId === "trellis2/refine" ? "texture" : "shape", status: "pending" } };
+        case "modly.workflowRun.status":
+          return { run: { status: "done", sceneCandidate: { workspace_path: args.runId === "texture" ? textured : shape } } };
+        case "modly.processRun.create":
+          fixture(workspace, args.outputPath, args.params.target_faces);
+          return { run: { runId: "opt", status: "queued" } };
+        case "modly.processRun.status": return { run: { status: "succeeded" } };
+        default: throw new Error("Unexpected call: " + tool);
+      }
+    } };
+    const generated = await runWorkflow(mcp, image, 7000, () => {}, async () => {});
+    const optimize = messages.find((m) => m.tool === "modly.processRun.create").args;
+    const texture = messages.find((m) => m.args?.modelId === "trellis2/refine").args;
+    assert.equal(optimize.params.target_faces, 7000);
+    assert.equal(texture.params.mesh_path, optimize.outputPath);
+    assert.equal(texture.params.texture_resolution, 1024);
+    assert.equal(texture.params.texture_size, 2048);
+    assert.equal(texture.imagePath, image);
+    assert.deepEqual(generated.runs, ["shape", "opt", "texture"]);
+    const registered = store.registerAsset({
+      file: generated.file, kind: "model", name: "Teal Cuirass Trial", project: "Mindflower",
+      asset_set: set, category: "Armor", max_triangles: 7000, source_image: image, run_ids: generated.runs,
+    }, "app", true);
+    assert.equal(registered.triangles, 6500);
+    assert.equal(path.basename(registered.file), "teal-cuirass-trial.glb");
+    assert.ok(fs.existsSync(registered.texture_files["base_color.png"]));
+    assert.equal(store.findAsset(store.load(), registered.id).source.budget, 7000);
+    assert.equal(store.load().organize_log, undefined);
+    await assert.rejects(runWorkflow(mcp, image, 6000, () => {}, async () => {}), /6500 triangles/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test().then(() => console.log("asset set and Modly workflow tests passed")).catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

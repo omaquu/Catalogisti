@@ -38,7 +38,7 @@ lib.assets[0].source = { image: ref };
 const r = store.organizeLibrary(lib, { root: dir });
 const k = lib.assets[0];
 assert.ok(fs.existsSync(k.source.image) && /ticket_kiosk(_2)?_sources/.test(k.source.image), "source image moved beside the model: " + k.source.image);
-assert.ok(r.moved >= 1);
+assert.ok(r.copied >= 1);
 store.undoOrganize(lib);
 assert.ok(fs.existsSync(ref), "undo restores the source image");
 fs.rmSync(dir, { recursive: true, force: true });

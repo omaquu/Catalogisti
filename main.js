@@ -15,10 +15,12 @@ protocol.registerSchemesAsPrivileged([
 
 const MCP_DIR = app.isPackaged ? path.join(process.resourcesPath, "mcp") : path.join(__dirname, "mcp");
 const store = require(path.join(MCP_DIR, "store.js"));
+const modly = require(path.join(MCP_DIR, "modly.js"));
 
 let win;
 let lastOwnRevision = -1;
 let relinkNote = null;
+let modlyRunning = false;
 
 function mutate(fn) {
   const result = store.mutate(fn, "app");
@@ -110,7 +112,7 @@ app.whenReady().then(() => {
       if (stats.files || stats.source_images || stats.sources) { store.save(lib, "app"); lastOwnRevision = lib.revision; relinkNote = stats; }
     }
     const total = lib.assets.length;
-    lib.assets = store.visibleAssets(lib);
+    lib.assets = store.visibleAssets(lib).map((asset) => ({ ...asset, asset_set: store.assetSet(asset) }));
     lib.hidden_count = total - lib.assets.length;
     return lib;
   });
@@ -161,13 +163,15 @@ app.whenReady().then(() => {
     mutate((l) => store.replaceFile(l, id, out, "Cleaned up: " + note, "owner"));
     return { ...r, file: out };
   });
-  handle("organize:plan", () => {
+  handle("organize:plan", (setsOnly) => {
     const lib = store.load();
-    const ops = store.planOrganize(lib);
+    const skipped = [];
+    const ops = store.planOrganize(lib, { setsOnly: !!setsOnly, skipped });
     return { root: store.libraryRoot(lib), move: ops.filter((o) => o.op === "move").length, copy: ops.filter((o) => o.op === "copy").length,
-      assets: new Set(ops.map((o) => o.id)).size, canUndo: !!lib.organize_log, sample: ops.slice(0, 6) };
+      exported: ops.filter((o) => o.op === "export").length, assets: new Set(ops.map((o) => o.id)).size,
+      canUndo: !!lib.organize_log, skipped };
   });
-  handle("organize:run", () => mutate((lib) => store.organizeLibrary(lib)));
+  handle("organize:run", (setsOnly) => mutate((lib) => store.organizeLibrary(lib, { setsOnly: !!setsOnly })));
   handle("organize:undo", () => mutate((lib) => store.undoOrganize(lib)));
   handle("organize:root", async () => {
     const { filePaths } = await dialog.showOpenDialog(win, { title: "Library folder (models and textures are organized here)", properties: ["openDirectory", "createDirectory"] });
@@ -175,6 +179,22 @@ app.whenReady().then(() => {
     return mutate((lib) => { lib.settings = { ...(lib.settings || {}), library_root: filePaths[0] }; return filePaths[0]; });
   });
   handle("relink:note", () => { const n = relinkNote; relinkNote = null; return n; });
+  handle("modly:pick-image", async () => {
+    const { filePaths } = await dialog.showOpenDialog(win, { title: "Choose a reference image for Modly",
+      properties: ["openFile"], filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp"] }] });
+    return filePaths[0] || null;
+  });
+  handle("modly:generate", async (options) => {
+    if (modlyRunning) throw new Error("A Modly generation is already running in Catalogisti.");
+    modlyRunning = true;
+    try {
+      return await modly.generate(options, (status) => {
+        if (win && !win.isDestroyed()) win.webContents.send("modly:progress", status);
+      });
+    } finally {
+      modlyRunning = false;
+    }
+  });
   handle("sources:locate", async (oldPath) => {
     const { filePaths } = await dialog.showOpenDialog(win, { title: "Where is " + path.basename(oldPath) + " now?", properties: ["openDirectory"] });
     if (!filePaths?.length) return null;
@@ -211,7 +231,10 @@ app.whenReady().then(() => {
     return mutate((lib) => filePaths.map((f) => store.addAsset(lib, { file: f, project: "Unsorted" }, "app").id));
   });
 
-  handle("asset:update", (id, fields) => mutate((lib) => store.updateAsset(lib, id, fields)));
+  handle("asset:update", (id, fields) => mutate((lib) => {
+    const asset = store.updateAsset(lib, id, fields);
+    return { ...asset, asset_set: store.assetSet(asset) };
+  }));
   handle("asset:tags", (id, add, remove) => mutate((lib) => store.editTags(lib, id, add, remove)));
   handle("asset:categories", (id, add, remove) => mutate((lib) => store.editCategories(lib, id, add, remove)));
   handle("asset:resolveDuplicate", (id, into, action) => mutate((lib) => store.resolveDuplicate(lib, id, into, action)));

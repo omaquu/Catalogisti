@@ -16,27 +16,34 @@ const store = require("./store");
 const readline = require("readline");
 
 const AGENT = process.env.CATALOGISTI_AGENT || "agent";
-const VERSION = (() => { try { return require("../package.json").version; } catch { return "2.0.0"; } })();
+const VERSION = (() => { try { return require("../package.json").version; } catch { return "2.7.0"; } })();
 
 const str = (description) => ({ type: "string", description });
 const arr = (description) => ({ type: "array", items: { type: "string" }, description });
+const assetSet = str("Named asset set in the project. Models and textures for a set live under <Project>/Sets/<set>/Models and Textures. Use list_asset_sets to discover names.");
 
 const TOOLS = [
   {
     name: "search_assets",
     description: "Search the model/texture library. Combine free text, required tags (all must match), any_tags, kind, category and review state. Approved assets are listed first. Use this before generating anything new.",
     inputSchema: { type: "object", properties: {
-      query: str("Free text matched against name, tags, category, project, folder and review notes"),
+      query: str("Free text matched against name, tags, category, project, asset set, folder and review notes"),
       tags: arr("Tags that must ALL be present, e.g. [\"brass\", \"pommel\"]"),
       any_tags: arr("At least one of these tags must be present"),
       kind: { type: "string", enum: ["model", "texture", "all"], description: "model = 3D models, texture = surface textures. Default all" },
       category: str("Exact category, see list_categories"),
       project: str("Project name"),
+      asset_set: assetSet,
       review: { type: "string", enum: store.DECISIONS, description: "Only assets with this review decision" },
       needs_fix: { type: "boolean", description: "Only assets marked needs_fix/regenerate or carrying a problem flag" },
       include_hidden: { type: "boolean", description: "Also search sources the owner has unticked (hidden). Default false" },
       limit: { type: "number", description: "Max results (default 25, max 200)" },
     } },
+  },
+  {
+    name: "list_asset_sets",
+    description: "List asset sets by project with counts of model entries, texture entries and exported maps. Use the returned name and project with search_assets. Model records include texture_files for exported material maps.",
+    inputSchema: { type: "object", properties: { project: str("Project name"), include_hidden: { type: "boolean" } } },
   },
   {
     name: "get_asset",
@@ -50,6 +57,7 @@ const TOOLS = [
       kind: { type: "string", enum: ["model", "texture"] }, tags: arr("Tags describing the need"), query: str("Extra free text"),
       category: str("Category for the new asset if one has to be made"), name: str("Name for the new asset"),
       prompt: str("Generation prompt / description to use if a new asset is needed"), max_triangles: { type: "number", description: "Triangle budget for a new model" },
+      project: str("Project name"), asset_set: assetSet,
       create_request: { type: "boolean", description: "Open a request when nothing fits (default true)" },
     }, required: ["kind"] },
   },
@@ -79,15 +87,15 @@ const TOOLS = [
   },
   {
     name: "update_asset",
-    description: "Rename an asset, replace its categories, or change its project or folder.",
-    inputSchema: { type: "object", properties: { id: str("Asset id"), name: str("New name"), categories: arr("Replaces all categories"), category: str("Make this the main category"), project: str("Project"), folder: str("Folder") }, required: ["id"] },
+    description: "Rename an asset, replace its categories, or change its project, folder or asset set. An empty asset_set clears membership. Organize files in Catalogisti applies the folder layout.",
+    inputSchema: { type: "object", properties: { id: str("Asset id"), name: str("New name"), categories: arr("Replaces all categories"), category: str("Make this the main category"), project: str("Project"), folder: str("Folder"), asset_set: assetSet }, required: ["id"] },
   },
   {
     name: "add_asset",
     description: "Register a model (.glb/.gltf) or texture image you created. Triangles and bounds are measured from the GLB. A byte-identical file with the same name is merged into the existing asset; a different file with the same name comes back with possible_duplicate_of — then call resolve_duplicate. Pass request_id to close the request it fulfils, or replaces=<asset id> to swap an existing asset to this fixed file (the old file stays in its version history).",
     inputSchema: { type: "object", properties: {
       file: str("Absolute path of the file"), kind: { type: "string", enum: ["model", "texture"] }, name: str("Display name"),
-      category: str("Main category"), categories: arr("All categories (an asset can be in several)"), tags: arr("Tags"), project: str("Project"), folder: str("Folder label"),
+      category: str("Main category"), categories: arr("All categories (an asset can be in several)"), tags: arr("Tags"), project: str("Project"), folder: str("Folder label"), asset_set: assetSet,
       maps: { type: "object", description: "Texture maps by type: {normal, roughness, metallic, ao, height, orm} → absolute paths" },
       source_image: str("Source/reference image used for generation"), prompt: str("Generation prompt"), tool: str("Tool, e.g. Modly TripoSG"),
       run_ids: arr("Generation job ids"), request_id: str("Request this fulfils"), replaces: str("Asset id this file replaces"), group_with: str("Link the new asset as a variant of this asset id"), note: str("Note"),
@@ -131,7 +139,7 @@ const TOOLS = [
     description: "Open a generation request for a missing or broken asset (e.g. a fixed version of a model marked needs_fix). Returns step-by-step instructions.",
     inputSchema: { type: "object", properties: {
       kind: { type: "string", enum: ["model", "texture"] }, name: str("Name"), prompt: str("What to generate"), category: str("Category"),
-      tags: arr("Tags"), replaces: str("Asset id to replace when done"), max_triangles: { type: "number", description: "Triangle budget" }, note: str("Note"),
+      tags: arr("Tags"), project: str("Project name"), asset_set: assetSet, replaces: str("Asset id to replace when done"), max_triangles: { type: "number", description: "Triangle budget" }, note: str("Note"),
     }, required: ["kind", "prompt"] },
   },
   {
@@ -157,19 +165,20 @@ const TOOLS = [
 ];
 
 function howTo(req) {
+  const placement = (req.project ? ", project=" + req.project : "") + (req.asset_set ? ", asset_set=" + req.asset_set : "");
   if (req.kind === "model") {
     return [
       "1. Make or find a clean reference image (front view, plain background) for: " + (req.prompt || req.name),
-      "2. Generate the mesh with the Modly MCP (image-to-3D, e.g. TripoSG/TRELLIS.2, then texture the mesh).",
-      "3. Reduce it to " + (req.max_triangles ? req.max_triangles + " triangles or fewer" : "a game budget") + ", metre scale, origin at the base or mount point; export GLB with embedded textures.",
-      "4. Call add_asset with file=<glb path>, request_id=" + req.id + (req.replaces ? ", replaces=" + req.replaces : "") + ", plus tags and the source image.",
+      "2. In Modly MCP run Hunyuan Shape 2.1 (hunyuan3d-21-lowvram/generate), then Optimize Mesh (mesh-optimizer/optimize, target_faces=" + (req.max_triangles || 8000) + ").",
+      "3. Send the optimized mesh and the same reference image to TRELLIS.2 (trellis2/refine, texture_resolution=1024, texture_size=2048). Verify the exported textured GLB triangle count.",
+      "4. Call add_asset with file=<glb path>, request_id=" + req.id + (req.replaces ? ", replaces=" + req.replaces : "") + placement + ", plus tags and the source image.",
       "5. Leave the review unreviewed: the owner approves in the Catalogisti app.",
     ];
   }
   return [
     "1. Generate a seamless, tileable, evenly lit texture (no perspective, no baked shadows) for: " + (req.prompt || req.name),
     "2. Optionally derive PBR maps (normal, roughness, height) with the project's PBR tool.",
-    "3. Save the files, then call add_asset with kind=texture, maps={...}, request_id=" + req.id + (req.replaces ? ", replaces=" + req.replaces : "") + ".",
+    "3. Save the files, then call add_asset with kind=texture, maps={...}, request_id=" + req.id + (req.replaces ? ", replaces=" + req.replaces : "") + placement + ".",
   ];
 }
 
@@ -185,10 +194,11 @@ function call(name, a = {}) {
   try { healPaths(); } catch { /* never block a tool call on this */ }
   switch (name) {
     case "search_assets": return store.search(store.load(), a);
+    case "list_asset_sets": return store.listAssetSets(store.load(), a.project, a.include_hidden);
     case "get_asset": {
       const lib = store.load();
       const asset = store.findAsset(lib, a.id);
-      return { ...asset, reference_images: store.referencesFor(asset),
+      return { ...asset, asset_set: store.assetSet(asset) || undefined, reference_images: store.referencesFor(asset),
         variants: store.groupMembers(lib, asset).filter((x) => x.id !== asset.id).map(store.summary) };
     }
     case "edit_categories": return store.summary(store.mutate((lib) => store.editCategories(lib, a.id, a.add || [], a.remove || []), AGENT));
@@ -223,7 +233,7 @@ function call(name, a = {}) {
     case "set_review": return store.summary(store.mutate((lib) => store.setReview(lib, a.id, a, AGENT), AGENT));
     case "edit_tags": return store.summary(store.mutate((lib) => store.editTags(lib, a.id, a.add || [], a.remove || []), AGENT));
     case "update_asset": return store.summary(store.mutate((lib) => store.updateAsset(lib, a.id, a), AGENT));
-    case "add_asset": return store.summary(store.mutate((lib) => store.addAsset(lib, a, AGENT), AGENT));
+    case "add_asset": return store.registerAsset(a, AGENT);
     case "clean_model": {
       const path = require("path"), fs = require("fs"), meshclean = require("./meshclean");
       const asset = store.findAsset(store.load(), a.id);
@@ -253,7 +263,8 @@ function call(name, a = {}) {
     case "update_request": return store.mutate((lib) => store.updateRequest(lib, a.id, a, AGENT), AGENT);
     case "find_or_request": {
       const lib = store.load();
-      const found = store.search(lib, { kind: a.kind, any_tags: a.tags, query: a.query, category: a.category, limit: 15 });
+      const found = store.search(lib, { kind: a.kind, any_tags: a.tags, query: a.query, category: a.category,
+        project: a.project, asset_set: a.asset_set, limit: 15 });
       const want = (a.tags || []).map(store.normTag);
       const scored = found.results
         .filter((r) => r.review !== "remove")
@@ -263,7 +274,7 @@ function call(name, a = {}) {
       if (usable.length || a.create_request === false) return { matches: scored, request: null };
       const req = store.mutate((l) => store.createRequest(l, {
         kind: a.kind, name: a.name, prompt: a.prompt || [a.query, ...(a.tags || [])].filter(Boolean).join(", "),
-        category: a.category, tags: a.tags, max_triangles: a.max_triangles,
+        category: a.category, tags: a.tags, max_triangles: a.max_triangles, project: a.project, asset_set: a.asset_set,
       }, AGENT), AGENT);
       return { matches: scored, request: req, next_steps: howTo(req) };
     }
@@ -280,7 +291,7 @@ function handle(msg) {
       protocolVersion: params?.protocolVersion || "2024-11-05",
       capabilities: { tools: {} },
       serverInfo: { name: "catalogisti", version: VERSION },
-      instructions: "Catalogisti is the owner's 3D model and texture library. Search it (search_assets / find_or_request) before generating assets, reuse existing tags (list_tags), and record review findings with set_review append_note. New models are generated through the Modly MCP and registered with add_asset.",
+      instructions: "Catalogisti is the owner's 3D model and texture library. Search it before generating assets, reuse existing tags (list_tags), and record review findings with set_review append_note. Use list_asset_sets to discover grouped assets and pass project and asset_set to search_assets or add_asset. Read current file and texture_files paths from get_asset. Generate new models in Modly with Hunyuan Shape 2.1, Optimize Mesh and TRELLIS.2 Texture Mesh.",
     } });
   }
   if (method === "ping") return send({ jsonrpc: "2.0", id, result: {} });

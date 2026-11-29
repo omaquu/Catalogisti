@@ -11,6 +11,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
+const embeddedMaps = require("./embedded-maps");
 
 const SCHEMA = 2;
 
@@ -387,7 +388,8 @@ function importFolder(lib, root, { kind = "model", project, by = "app" } = {}) {
   const parent = lib.projects.find((pr) => under(root, pr.path) && path.resolve(pr.path).toLowerCase() !== root.toLowerCase());
   project = project || parent?.name || path.basename(root);
   const added = [], skipped = [];
-  const known = new Set(lib.assets.flatMap((a) => [a.file, ...(a.locations || []), ...Object.values(a.maps || {})]).filter(Boolean).map((f) => path.resolve(f).toLowerCase()));
+  const known = new Set(lib.assets.flatMap((a) => [a.file, ...(a.locations || []), ...Object.values(a.maps || {}),
+    ...Object.values(a.texture_files || {}), ...referencesFor(a)]).filter(Boolean).map((f) => path.resolve(f).toLowerCase()));
   const now = new Date().toISOString();
   if (kind === "model") {
     const sidecars = new Map();
@@ -775,59 +777,148 @@ function libraryRoot(lib) {
 }
 
 function safeName(name) {
-  return String(name).replace(/[<>:"/\\|?*\x00-\x1f]+/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "") || "Other";
+  const segment = String(name).replace(/[<>:"/\\|?*\x00-\x1f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100).replace(/[. ]+$/, "") || "Other";
+  return /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\.|$)/i.test(segment) ? "_" + segment : segment;
 }
 
-function organizeTarget(lib, a, root) {
-  const base = path.join(root, safeName(a.project || "Unsorted"), a.kind === "texture" ? "Textures" : "Models", safeName(cats(a)[0]));
-  return a.kind === "texture" ? path.join(base, safeName(a.name)) : base;
+function assetSet(a) {
+  if (typeof a.asset_set === "string") return a.asset_set;
+  const segments = path.resolve(a.file).split(path.sep);
+  for (let i = segments.length - 4; i >= 0; i--) {
+    if (segments[i].toLowerCase() === "sets" && /^(models|textures)$/i.test(segments[i + 2])) return segments[i + 1];
+  }
+  if (a.project !== "Mindflower" || !cats(a).includes("Armor")) return "";
+  const match = /^(?:mindflower_v15_)?(teal|burgundy)_(?:boot|bracer|cuirass|gauntlet|helmet|pauldron|shin_guard|thigh_guard)(?:[_.]|$)/i.exec(path.basename(a.file));
+  if (!match) return "";
+  return (match[1].toLowerCase() === "teal" ? "Teal" : "Burgundy") + " Steampunk Armour Set";
+}
+
+function listAssetSets(lib, project, includeHidden = false) {
+  const sets = new Map();
+  for (const a of includeHidden ? lib.assets : visibleAssets(lib)) {
+    if (project && a.project !== project) continue;
+    const name = assetSet(a);
+    if (!name) continue;
+    const key = (a.project + "\0" + name).toLowerCase();
+    if (!sets.has(key)) sets.set(key, { project: a.project, name, models: 0, textures: 0, exported_maps: 0 });
+    const set = sets.get(key);
+    set[a.kind === "model" ? "models" : "textures"]++;
+    set.exported_maps += Object.keys(a.texture_files || {}).length;
+  }
+  return [...sets.values()].sort((a, b) => a.project.localeCompare(b.project) || a.name.localeCompare(b.name));
+}
+
+function setRoot(a, root) {
+  const name = assetSet(a);
+  return name ? path.join(root, safeName(a.project || "Unsorted"), "Sets", safeName(name)) : null;
+}
+
+function organizeTarget(a, root) {
+  const grouped = setRoot(a, root);
+  const kind = a.kind === "texture" ? "Textures" : "Models";
+  if (grouped && a.kind === "model") return path.join(grouped, kind);
+  if (grouped) return path.join(grouped, kind, safeName(a.name));
+  const project = path.join(root, safeName(a.project || "Unsorted"));
+  const category = safeName(cats(a)[0]);
+  if (a.kind === "model") return path.join(project, "Assets", category, safeName(a.name), "Models");
+  return path.join(project, kind, category, safeName(a.name));
 }
 function cats(a) { return a.categories?.length ? a.categories : [a.category || "Other"]; }
 
-function freeName(dir, file, taken) {
-  const ext = path.extname(file), stem = path.basename(file, ext);
+function freeName(dir, file, taken, name = path.basename(file)) {
+  const ext = path.extname(name), stem = path.basename(name, ext);
   let cand = path.join(dir, stem + ext), n = 2;
   while ((exists(cand) && path.resolve(cand).toLowerCase() !== path.resolve(file).toLowerCase()) || taken.has(cand.toLowerCase())) cand = path.join(dir, stem + "_" + n++ + ext);
   taken.add(cand.toLowerCase());
   return cand;
 }
 
-/** What organizing would do: [{id, from, to, op: "move"|"copy"}] for files not already in place. */
-function planOrganize(lib, { root = libraryRoot(lib), ids } = {}) {
-  const ops = [], taken = new Set(), claimed = new Map();
+function textureStamp(file) {
+  const { size, mtimeMs } = fs.statSync(file);
+  return size + ":" + mtimeMs;
+}
+
+/** Plan filesystem operations for files and exported maps that are not already in place. */
+function planOrganize(lib, { root = libraryRoot(lib), ids, setsOnly = false, skipped = [], modelName } = {}) {
+  const ops = [], taken = new Set(), claimedMoves = new Map(), claimedCopies = new Map();
+  function planFile(id, from, dir, copy, name) {
+    if (!exists(from) || samePath(path.dirname(from), dir)) return;
+    const key = path.resolve(from).toLowerCase();
+    const copyKey = key + "\0" + dir.toLowerCase();
+    const prior = claimedMoves.get(key) || claimedCopies.get(copyKey);
+    const to = prior || freeName(dir, from, taken, name);
+    const op = prior ? "alias" : copy || !under(from, root) ? "copy" : "move";
+    if (op === "move") claimedMoves.set(key, to);
+    if (op === "copy") claimedCopies.set(copyKey, to);
+    ops.push({ id, from, to, op });
+    return to;
+  }
   for (const a of lib.assets) {
     if (ids && !ids.includes(a.id)) continue;
     if (!exists(a.file)) continue;
+    const grouped = setRoot(a, root);
+    if (setsOnly && !grouped) continue;
     // A file already in the folder of any of its categories stays there (several categories, one folder).
-    const homes = cats(a).map((c) => organizeTarget(lib, { ...a, categories: [c] }, root));
+    const homes = cats(a).map((c) => organizeTarget({ ...a, categories: [c] }, root));
     const current = path.dirname(a.file);
-    const dir = homes.find((h) => path.resolve(h).toLowerCase() === path.resolve(current).toLowerCase()) || homes[0];
-    const files = a.kind === "texture" ? [...new Set(Object.values(a.maps || {}).concat(a.file))] : [a.file];
-    for (const f of files) {
-      if (!exists(f)) continue;
-      if (path.resolve(path.dirname(f)).toLowerCase() === path.resolve(dir).toLowerCase()) continue;
-      ops.push({ id: a.id, from: f, to: freeName(dir, f, taken), op: under(f, root) ? "move" : "copy" });
-    }
-    // Source images the model was made from go into "<model>_sources" next to it.
+    const dir = homes.find((h) => samePath(h, current)) || homes[0];
+    let model;
     if (a.kind === "model") {
-      const refDir = path.join(dir, path.basename(a.file, path.extname(a.file)) + "_sources");
-      for (const r of referencesFor(a)) {
-        const key = path.resolve(r).toLowerCase();
-        if (path.resolve(path.dirname(r)).toLowerCase() === path.resolve(refDir).toLowerCase()) continue;
-        if (claimed.has(key)) { ops.push({ id: a.id, from: r, to: claimed.get(key), op: "alias" }); continue; } // shared by variants
-        const to = freeName(refDir, r, taken);
-        claimed.set(key, to);
-        ops.push({ id: a.id, from: r, to, op: under(r, root) ? "move" : "copy" });
+      try { model = embeddedMaps.inspect(a.file); } catch (error) {
+        if (["EACCES", "EPERM"].includes(error.code)) throw error;
+        skipped.push({ id: a.id, file: a.file, reason: "Could not read the model" });
+        continue;
+      }
+      if (model.external && !samePath(dir, current)) {
+        skipped.push({ id: a.id, file: a.file, reason: "Model uses external glTF dependencies" });
+        continue;
+      }
+    }
+    const files = a.kind === "texture" ? [...new Set(Object.values(a.maps || {}).concat(a.file))] : [a.file];
+    let modelFile = a.file;
+    for (const f of files) modelFile = planFile(a.id, f, dir, !!grouped || a.kind === "model",
+      a.kind === "model" && modelName ? modelName : undefined) || modelFile;
+    if (a.kind === "model") {
+      const stem = path.basename(modelFile, path.extname(modelFile));
+      const refDir = path.join(dir, stem + "_sources");
+      for (const r of referencesFor(a)) planFile(a.id, r, refDir, true);
+      if (model?.maps.length) {
+        const textureDir = path.join(grouped || path.dirname(dir), "Textures", stem);
+        const fresh = a.texture_source === textureStamp(a.file);
+        for (const image of model.maps) {
+          const existing = fresh && a.texture_files?.[image.name];
+          if (existing && samePath(path.dirname(existing), textureDir) && exists(existing)) continue;
+          const to = freeName(textureDir, path.join(path.dirname(a.file), image.name), taken);
+          ops.push({ id: a.id, from: a.file, to, op: "export", image });
+        }
       }
     }
   }
   return ops;
 }
 
-function organizeLibrary(lib, { root = libraryRoot(lib), ids } = {}) {
-  const ops = planOrganize(lib, { root, ids });
+function samePath(a, b) { return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase(); }
+
+function reverseFileOps(ops) {
+  for (const o of [...ops].reverse()) {
+    if (!exists(o.to) || o.op === "alias") continue;
+    if (o.op === "move") {
+      fs.mkdirSync(path.dirname(o.from), { recursive: true });
+      fs.copyFileSync(o.to, o.from, fs.constants.COPYFILE_EXCL);
+    }
+    fs.unlinkSync(o.to);
+  }
+}
+
+function organizeLibrary(lib, { root = libraryRoot(lib), ids, setsOnly, modelName } = {}) {
+  const skipped = [];
+  const ops = planOrganize(lib, { root, ids, setsOnly, skipped, modelName });
+  if (!ops.length) return { moved: 0, copied: 0, exported: 0, skipped, root };
   const snapshot = {};
-  for (const a of lib.assets) snapshot[a.id] = { file: a.file, maps: a.maps ? { ...a.maps } : undefined, source: a.source ? JSON.parse(JSON.stringify(a.source)) : undefined };
+  for (const a of lib.assets.filter((a) => ops.some((o) => o.id === a.id))) {
+    snapshot[a.id] = JSON.parse(JSON.stringify({ file: a.file, maps: a.maps, source: a.source, locations: a.locations ?? null,
+      versions: a.versions, texture_files: a.texture_files, texture_source: a.texture_source }));
+  }
   const projectsBefore = JSON.parse(JSON.stringify(lib.projects));
   const enabledByAsset = new Map(lib.assets.map((a) => [a.id, isVisible(lib, a)]));
   const done = [];
@@ -836,14 +927,38 @@ function organizeLibrary(lib, { root = libraryRoot(lib), ids } = {}) {
     const refs = referencesFor(a);
     if (refs.length) a.source = { ...(a.source || {}), references: refs };
   }
+  try {
+    for (const o of ops) {
+      fs.mkdirSync(path.dirname(o.to), { recursive: true });
+      if (o.op === "export") embeddedMaps.writeMap(snapshot[o.id].file, o.image, o.to);
+      else if (o.op !== "alias") {
+        fs.copyFileSync(o.from, o.to, fs.constants.COPYFILE_EXCL);
+        if (o.op === "move") {
+          try { fs.unlinkSync(o.from); }
+          catch (error) { fs.unlinkSync(o.to); throw error; }
+        }
+      }
+      const { image, ...record } = o;
+      done.push(record);
+    }
+  } catch (error) {
+    reverseFileOps(done);
+    throw error;
+  }
   for (const o of ops) {
-    fs.mkdirSync(path.dirname(o.to), { recursive: true });
-    if (o.op === "move") {
-      try { fs.renameSync(o.from, o.to); } catch { fs.copyFileSync(o.from, o.to); fs.rmSync(o.from); }
-    } else if (o.op === "copy") fs.copyFileSync(o.from, o.to);
-    done.push(o);
     const a = lib.assets.find((x) => x.id === o.id);
-    if (a.file === o.from) { a.file = o.to; Object.assign(a, fileInfo(o.to)); }
+    if (o.op === "export") {
+      if (a.texture_source !== textureStamp(a.file)) a.texture_files = {};
+      a.texture_source = textureStamp(a.file);
+      (a.texture_files ??= {})[o.image.name] = o.to;
+      continue;
+    }
+    if (a.file === o.from) {
+      a.file = o.to;
+      Object.assign(a, fileInfo(o.to));
+      if (a.kind === "model" && o.op === "copy") a.locations = [...new Set([...(a.locations || []), o.from])].filter((f) => !samePath(f, o.to));
+      if (o.op === "move") for (const v of a.versions || []) if (v.file === o.from) v.file = o.to;
+    }
     if (a.maps) for (const k of Object.keys(a.maps)) if (a.maps[k] === o.from) a.maps[k] = o.to;
     if (a.source?.image === o.from) a.source.image = o.to;
     if (a.source?.references) a.source.references = a.source.references.map((r) => (r === o.from ? o.to : r));
@@ -861,22 +976,23 @@ function organizeLibrary(lib, { root = libraryRoot(lib), ids } = {}) {
   // Nested sources would count assets twice: keep the outermost organized one.
   lib.projects = lib.projects.filter((p) => !lib.projects.some((q) => q !== p && q.kind === "organized" && under(p.path, q.path)));
   lib.organize_log = { at: new Date().toISOString(), root, ops: done, snapshot, projects: projectsBefore };
-  return { moved: done.filter((o) => o.op === "move").length, copied: done.filter((o) => o.op === "copy").length, root };
+  return { moved: done.filter((o) => o.op === "move").length, copied: done.filter((o) => o.op === "copy").length,
+    exported: done.filter((o) => o.op === "export").length, skipped, root };
 }
 
 /** Put every file back where the last organize found it and restore the old paths and sources. */
 function undoOrganize(lib) {
   const log = lib.organize_log;
   if (!log) throw new Error("Nothing to undo.");
-  for (const o of [...log.ops].reverse()) {
-    if (!exists(o.to) || o.op === "alias") continue;
-    if (o.op === "move") { fs.mkdirSync(path.dirname(o.from), { recursive: true }); try { fs.renameSync(o.to, o.from); } catch { fs.copyFileSync(o.to, o.from); fs.rmSync(o.to); } }
-    else fs.rmSync(o.to, { force: true });
-  }
+  reverseFileOps(log.ops);
   for (const a of lib.assets) {
     const snap = log.snapshot[a.id];
     if (!snap) continue;
     a.file = snap.file; if (snap.maps) a.maps = snap.maps; a.source = snap.source;
+    if (Object.hasOwn(snap, "locations")) a.locations = snap.locations ?? undefined;
+    if (snap.versions) a.versions = snap.versions;
+    a.texture_files = snap.texture_files;
+    a.texture_source = snap.texture_source;
     try { Object.assign(a, fileInfo(a.file)); } catch { /* missing */ }
   }
   lib.projects = log.projects;
@@ -894,9 +1010,27 @@ function cleanSource(s) {
 function addAsset(lib, opts, by = "agent") {
   const file = path.resolve(opts.file);
   if (!fs.existsSync(file)) throw new Error("File not found: " + file);
+  const request = opts.request_id ? lib.requests.find((r) => r.id === opts.request_id) : null;
+  if (opts.request_id && !request) throw new Error("No request '" + opts.request_id + "'.");
+  if (request) opts = {
+    ...opts, project: opts.project || request.project, asset_set: opts.asset_set ?? request.asset_set,
+    max_triangles: opts.max_triangles ?? request.max_triangles, replaces: opts.replaces || request.replaces,
+  };
   const ext = path.extname(file).toLowerCase();
   const kind = opts.kind || (MODEL_EXT.has(ext) ? "model" : "texture");
-  if (opts.replaces) return replaceFile(lib, opts.replaces, file, opts.note || "Fixed version", by);
+  if (opts.replaces) {
+    const asset = findAsset(lib, opts.replaces);
+    // A replacement may come from outside the set, so capture inferred membership first.
+    const name = opts.asset_set ?? (assetSet(asset) || undefined);
+    replaceFile(lib, opts.replaces, file, opts.note || "Fixed version", by);
+    if (typeof name === "string") asset.asset_set = name.trim();
+    if (opts.project) asset.project = opts.project;
+    asset.source = cleanSource({
+      ...asset.source, ...cleanSource({ image: opts.source_image, tool: opts.tool, run_ids: opts.run_ids, budget: opts.max_triangles }),
+    });
+    if (opts.request_id) completeRequest(lib, opts.request_id, asset.id, by);
+    return asset;
+  }
   const stem = path.basename(file, ext);
   const now = new Date().toISOString();
   const m = kind === "model" && ext === ".glb" ? measureGlb(file) : {};
@@ -909,16 +1043,21 @@ function addAsset(lib, opts, by = "agent") {
     project: opts.project || "Unsorted", folder: opts.folder || path.basename(path.dirname(file)), file,
     ...(kind === "model" ? { triangles: m.triangles || 0, embedded_images: m.images || 0, textures: m.textures || [], bounds: m.bounds || null } : { maps: { albedo: file, ...(opts.maps || {}) }, tiling: opts.tiling ?? true }),
     ...fileInfo(file),
-    source: cleanSource({ image: opts.source_image, prompt: opts.prompt, tool: opts.tool, run_ids: opts.run_ids }),
+    source: cleanSource({ image: opts.source_image, prompt: opts.prompt, tool: opts.tool, run_ids: opts.run_ids, budget: opts.max_triangles }),
     versions: [], review: { decision: "unreviewed", flags: [], notes: opts.note || "", updated: null, by: null },
     created: now, updated: now, added_by: by,
   };
+  if (typeof opts.asset_set === "string") asset.asset_set = opts.asset_set.trim();
   normalizeCategories(asset);
   lib.assets.push(asset);
   if (opts.group_with) linkAssets(lib, [opts.group_with, asset.id]);
   const dup = findDuplicates(lib, [asset.id])[0];
   if (dup) {
-    const same = dup.matches.find((m) => m.identical);
+    const same = dup.matches.find((m) => {
+      const other = findAsset(lib, m.id);
+      return m.identical && ((!assetSet(asset) && !assetSet(other)) ||
+        (asset.project === other.project && assetSet(asset).toLowerCase() === assetSet(other).toLowerCase()));
+    });
     if (same) {
       // Byte-identical file under the same name: one model in two places.
       const kept = resolveDuplicate(lib, asset.id, same.id, "merge");
@@ -931,6 +1070,27 @@ function addAsset(lib, opts, by = "agent") {
   return asset;
 }
 
+/** Register a file and give generated models and set members a permanent catalog path. */
+function registerAsset(opts, by = "agent", generated = false) {
+  const lib = load();
+  const asset = addAsset(lib, opts, by);
+  const previous = lib.organize_log;
+  let log;
+  try {
+    if (!asset.merged_into_existing && (asset.kind === "model" || assetSet(asset))) {
+      organizeLibrary(lib, { ids: [asset.id], modelName: generated ? slugify(asset.name) + ".glb" : undefined });
+      if (lib.organize_log !== previous) log = lib.organize_log;
+    }
+    if (previous) lib.organize_log = previous;
+    else delete lib.organize_log;
+    save(lib, by);
+  } catch (error) {
+    if (log) reverseFileOps(log.ops);
+    throw error;
+  }
+  return summary(asset);
+}
+
 /** Swap an asset to a corrected file; the previous file is kept in versions[]. */
 function replaceFile(lib, id, file, note, by = "app") {
   const a = findAsset(lib, id);
@@ -939,6 +1099,8 @@ function replaceFile(lib, id, file, note, by = "app") {
   a.versions = a.versions || [];
   a.versions.push({ file: a.file, triangles: a.triangles, size: a.size, replaced: new Date().toISOString(), review: a.review, note: note || "" });
   a.file = file;
+  delete a.texture_files;
+  delete a.texture_source;
   Object.assign(a, fileInfo(file));
   if (a.kind === "model" && path.extname(file).toLowerCase() === ".glb") {
     const m = measureGlb(file);
@@ -1001,6 +1163,7 @@ function setReview(lib, id, { decision, flags, notes, append_note } = {}, by = "
 function updateAsset(lib, id, fields) {
   const a = findAsset(lib, id);
   for (const k of ["name", "project", "folder"]) if (typeof fields[k] === "string" && fields[k].trim()) a[k] = fields[k].trim();
+  if (typeof fields.asset_set === "string") a.asset_set = fields.asset_set.trim();
   if (Array.isArray(fields.categories) && fields.categories.length) { a.categories = fields.categories; normalizeCategories(a); }
   else if (fields.category) { validateCategory(a.kind, fields.category); a.categories = [fields.category, ...(a.categories || []).filter((c) => c !== fields.category)]; normalizeCategories(a); }
   a.updated = new Date().toISOString();
@@ -1222,7 +1385,8 @@ function needsFix(a) {
 function summary(a) {
   return {
     id: a.id, kind: a.kind, name: a.name, categories: a.categories || [a.category], tags: a.tags, locations: a.locations?.length ? [a.file, ...a.locations] : undefined, project: a.project, folder: a.folder,
-    file: a.file, group: a.group || undefined, triangles: a.kind === "model" ? a.triangles : undefined, maps: a.kind === "texture" ? Object.keys(a.maps || {}) : undefined,
+    file: a.file, asset_set: assetSet(a) || undefined, texture_files: a.texture_files,
+    group: a.group || undefined, triangles: a.kind === "model" ? a.triangles : undefined, maps: a.kind === "texture" ? Object.keys(a.maps || {}) : undefined,
     review: a.review?.decision || "unreviewed", flags: a.review?.flags || [], notes: a.review?.notes || "",
   };
 }
@@ -1236,12 +1400,13 @@ function search(lib, q = {}) {
     if (q.kind && q.kind !== "all" && a.kind !== q.kind.replace(/s$/, "")) return false;
     if (q.category && !(a.categories || [a.category]).some((c) => c.toLowerCase() === String(q.category).toLowerCase())) return false;
     if (q.project && a.project !== q.project) return false;
+    if (q.asset_set && assetSet(a).toLowerCase() !== String(q.asset_set).toLowerCase()) return false;
     if (q.review && (a.review?.decision || "unreviewed") !== q.review) return false;
     if (q.needs_fix && !needsFix(a)) return false;
     if (want.length && !want.every((t) => a.tags.includes(t))) return false;
     if (anyTags.length && !anyTags.some((t) => a.tags.includes(t))) return false;
     if (words.length) {
-      const hay = [a.id, a.name, ...(a.categories || [a.category]), a.project, a.folder, ...(a.tags || []), a.review?.notes].join(" ").toLowerCase();
+      const hay = [a.id, a.name, ...(a.categories || [a.category]), a.project, a.folder, assetSet(a), ...(a.tags || []), a.review?.notes].join(" ").toLowerCase();
       if (!words.every((w) => hay.includes(w))) return false;
     }
     return true;
@@ -1277,7 +1442,9 @@ function createRequest(lib, r, by = "agent") {
     replaces: r.replaces || null, max_triangles: r.max_triangles || null, note: r.note || "",
     status: "open", created: new Date().toISOString(), by, result_asset: null,
   };
-  if (req.replaces) findAsset(lib, req.replaces);
+  const target = req.replaces ? findAsset(lib, req.replaces) : null;
+  req.project = r.project || target?.project || undefined;
+  req.asset_set = r.asset_set || (target && assetSet(target)) || undefined;
   lib.requests.push(req);
   return req;
 }
@@ -1307,5 +1474,6 @@ module.exports = {
   setDataDir, dataDir, libraryPath, thumbsDir, load, save, mutate, emptyLibrary,
   slugify, normTag, autoTags, classifyModel, classifyTexture, measureGlb, splitMap,
   importFolder, importTextureLibrary, addAsset, replaceFile, setCategory, editTags, setReview, updateAsset,
+  assetSet, listAssetSets, registerAsset,
   libraryRoot, planOrganize, organizeLibrary, undoOrganize, imageSize, imageFileSize, rewriteGlbImages, relinkMoved, locateSource, resolveMoved, missingCount, listSources, setSourceEnabled, isVisible, visibleAssets, removeSource, clearLibrary, classifyModels, normalizeCategories, findDuplicates, resolveDuplicate, identicalFiles, editCategories, deleteAsset, ownedFiles, groupMembers, linkAssets, unlinkAsset, autoGroup, referencesFor, restoreVersion, findAsset, search, summary, needsFix, tagCounts, createRequest, updateRequest, completeRequest,
 };
