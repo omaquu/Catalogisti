@@ -235,6 +235,11 @@ app.whenReady().then(() => {
     const asset = store.updateAsset(lib, id, fields);
     return { ...asset, asset_set: store.assetSet(asset) };
   }));
+  handle("asset:assign-set", (ids, name) => {
+    const result = store.assignAssetSet(ids, name);
+    lastOwnRevision = store.load().revision;
+    return result;
+  });
   handle("asset:tags", (id, add, remove) => mutate((lib) => store.editTags(lib, id, add, remove)));
   handle("asset:categories", (id, add, remove) => mutate((lib) => store.editCategories(lib, id, add, remove)));
   handle("asset:resolveDuplicate", (id, into, action) => mutate((lib) => store.resolveDuplicate(lib, id, into, action)));

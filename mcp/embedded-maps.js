@@ -58,7 +58,7 @@ function inspect(file) {
   return { maps, external };
 }
 
-function writeMap(file, image, destination) {
+function readMap(file, image) {
   let data;
   if (image.base64) data = Buffer.from(image.base64, "base64");
   else {
@@ -70,7 +70,17 @@ function writeMap(file, image, destination) {
       fs.closeSync(fd);
     }
   }
-  fs.writeFileSync(destination, data, { flag: "wx" });
+  return data;
 }
 
-module.exports = { inspect, writeMap };
+function writeMap(file, image, destination) {
+  fs.writeFileSync(destination, readMap(file, image), { flag: "wx" });
+}
+
+function sameMap(file, image, other) {
+  const info = fs.statSync(other, { throwIfNoEntry: false });
+  if (!info?.isFile() || (image.length && info.size !== image.length)) return false;
+  return fs.readFileSync(other).equals(readMap(file, image));
+}
+
+module.exports = { inspect, writeMap, sameMap };

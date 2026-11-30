@@ -42,10 +42,12 @@ async function test() {
     lib.settings = { library_root: root };
     const teal = fixture(workspace, "teal_boot.glb", 7000);
     const chest = store.addAsset(lib, { file: teal, project: "Mindflower", category: "Armor" });
+    assert.equal(store.assetSet(chest), "");
+    const set = "Windwalker Series";
+    store.updateAsset(lib, chest.id, { asset_set: set });
     const lantern = store.addAsset(lib, { file: fixture(workspace, "lamp.glb", 1200), project: "Mindflower", category: "Props" });
     const map = path.join(workspace, "paint.png");
     fs.writeFileSync(map, "paint");
-    const set = "Teal Steampunk Armour Set";
     store.addAsset(lib, { file: map, project: "Mindflower", kind: "texture", asset_set: set });
     assert.equal(store.search(lib, { project: "Mindflower", asset_set: set.toLowerCase() }).total, 2);
     const result = store.organizeLibrary(lib);
@@ -102,6 +104,34 @@ async function test() {
     assert.equal(store.findAsset(store.load(), registered.id).source.budget, 7000);
     assert.equal(store.load().organize_log, undefined);
     await assert.rejects(runWorkflow(mcp, image, 6000, () => {}, async () => {}), /6500 triangles/);
+
+    const managed = path.join(root, "Mindflower", "Incoming");
+    fs.mkdirSync(managed, { recursive: true });
+    const boots = fixture(managed, "a.glb", 2500);
+    const helmet = fixture(managed, "b.glb", 4500);
+    const standaloneMap = path.join(managed, "trim.png");
+    fs.writeFileSync(standaloneMap, "trim");
+    const legacy = path.join(managed, "a_textures");
+    fs.mkdirSync(legacy);
+    const oldMap = path.join(legacy, "base_color.png");
+    fs.writeFileSync(oldMap, "maps");
+    const ids = store.mutate((l) => [
+      store.addAsset(l, { file: boots, project: "Mindflower", category: "Armor" }).id,
+      store.addAsset(l, { file: helmet, project: "Mindflower", category: "Accessories" }).id,
+      store.addAsset(l, { file: standaloneMap, project: "Mindflower", kind: "texture" }).id,
+    ]);
+    const assigned = store.assignAssetSet(ids, "North Watch");
+    assert.equal(assigned.asset_set, "North Watch");
+    assert.ok(assigned.assets.slice(0, 2).every((a) => path.dirname(a.file) === path.join(assigned.folder, "Models")));
+    assert.ok(assigned.assets[2].file.startsWith(path.join(assigned.folder, "Textures") + path.sep));
+    assert.ok(![boots, helmet, oldMap, standaloneMap].some((f) => fs.existsSync(f)));
+    assert.equal(assigned.exported, 1);
+    assert.equal(store.assignAssetSet(ids, "north watch").moved, 0);
+    const movedAgain = store.assignAssetSet(ids, "Northern Patrol");
+    assert.equal(movedAgain.exported, 0, "previously exported maps move together with the model");
+    const restored = store.mutate((l) => { store.undoOrganize(l); return store.search(l, { asset_set: "North Watch" }); });
+    assert.equal(restored.total, 3);
+    assert.ok(restored.results.every((a) => fs.existsSync(a.file)));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -7,6 +7,7 @@ const path = require("path");
 const { spawn } = require("child_process");
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "catalogisti-mcp-"));
+fs.writeFileSync(path.join(dir, "library.json"), JSON.stringify({ settings: { library_root: path.join(dir, "assets") } }));
 const child = spawn(process.execPath, [path.join(__dirname, "..", "mcp", "server.js"), "--data-dir", dir], { stdio: ["pipe", "pipe", "inherit"] });
 const pending = new Map();
 let buf = "";
@@ -34,7 +35,7 @@ const tool = async (name, args) => {
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
   const list = await rpc("tools/list", {});
   const names = list.result.tools.map((t) => t.name);
-  for (const n of ["search_assets", "get_asset", "find_or_request", "list_tags", "set_review", "edit_tags", "add_asset", "delete_asset", "request_asset", "catalog_summary"]) assert.ok(names.includes(n), n);
+  for (const n of ["search_assets", "get_asset", "find_or_request", "list_tags", "set_review", "edit_tags", "add_asset", "delete_asset", "request_asset", "catalog_summary", "assign_asset_set"]) assert.ok(names.includes(n), n);
   assert.ok(names.every((n) => /^[a-zA-Z0-9_-]{1,64}$/.test(n)), "tool names are valid for all clients");
 
   const img = path.join(dir, "rusty_metal_plate.png");
@@ -53,6 +54,17 @@ const tool = async (name, args) => {
   assert.ok(bad.error);
   const summary = await tool("catalog_summary", {});
   assert.strictEqual(summary.value.needs_fix.length, 1);
+  const assigned = await tool("assign_asset_set", { ids: [added.value.id], asset_set: "Tinker Outfit" });
+  assert.ok(!assigned.error);
+  const seriesDir = path.join(dir, "assets", "Unsorted", "Sets", "Tinker Outfit");
+  assert.strictEqual(assigned.value.folder, seriesDir);
+  assert.ok(fs.existsSync(assigned.value.assets[0].file));
+  const lining = path.join(dir, "blue_lining.png");
+  fs.writeFileSync(lining, "y");
+  const newAsset = await tool("add_asset", { file: lining, project: "Unsorted", asset_set: "tinker outfit" });
+  assert.ok(!newAsset.error && newAsset.value.file.startsWith(path.join(seriesDir, "Textures") + path.sep));
+  const results = await tool("search_assets", { project: "Unsorted", asset_set: "Tinker Outfit" });
+  assert.strictEqual(results.value.total, 2);
   child.kill();
   fs.rmSync(dir, { recursive: true, force: true });
   console.log("mcp tests passed");

@@ -412,6 +412,8 @@ function importFolder(lib, root, { kind = "model", project, by = "app" } = {}) {
         versions: [], review: { decision: "unreviewed", flags: [], notes: "", updated: null, by: null },
         created: now, updated: now, added_by: by,
       };
+      const set = importedSet(file, libraryRoot(lib));
+      if (set) asset.asset_set = set;
       normalizeCategories(asset);
       restoreArchived(lib, asset);
       lib.assets.push(asset); added.push(asset.id); known.add(file.toLowerCase());
@@ -441,6 +443,8 @@ function importFolder(lib, root, { kind = "model", project, by = "app" } = {}) {
         tiling: true, versions: [], review: { decision: "unreviewed", flags: [], notes: "", updated: null, by: null },
         created: now, updated: now, added_by: by,
       };
+      const set = importedSet(main, libraryRoot(lib));
+      if (set) asset.asset_set = set;
       normalizeCategories(asset);
       restoreArchived(lib, asset);
       lib.assets.push(asset); added.push(asset.id);
@@ -782,15 +786,24 @@ function safeName(name) {
 }
 
 function assetSet(a) {
-  if (typeof a.asset_set === "string") return a.asset_set;
-  const segments = path.resolve(a.file).split(path.sep);
-  for (let i = segments.length - 4; i >= 0; i--) {
-    if (segments[i].toLowerCase() === "sets" && /^(models|textures)$/i.test(segments[i + 2])) return segments[i + 1];
-  }
-  if (a.project !== "Mindflower" || !cats(a).includes("Armor")) return "";
-  const match = /^(?:mindflower_v15_)?(teal|burgundy)_(?:boot|bracer|cuirass|gauntlet|helmet|pauldron|shin_guard|thigh_guard)(?:[_.]|$)/i.exec(path.basename(a.file));
-  if (!match) return "";
-  return (match[1].toLowerCase() === "teal" ? "Teal" : "Burgundy") + " Steampunk Armour Set";
+  return typeof a.asset_set === "string" ? a.asset_set : "";
+}
+
+// Import an existing Catalogisti folder layout. Filenames do not set membership.
+function importedSet(file, root) {
+  if (!under(file, root)) return "";
+  const segments = path.relative(root, file).split(path.sep);
+  if (segments[1]?.toLowerCase() === "sets" && /^(models|textures)$/i.test(segments[3])) return segments[2];
+  return "";
+}
+
+function setName(lib, project, value) {
+  if (typeof value !== "string") throw new Error("Enter the asset set name.");
+  const name = value.trim();
+  if (!name) return "";
+  if (safeName(name) !== name || name === "." || name === "..") throw new Error("Enter an asset set name that is valid as a Windows folder.");
+  const existing = lib.assets.find((a) => a.project === project && assetSet(a).toLowerCase() === name.toLowerCase());
+  return existing ? assetSet(existing) : name;
 }
 
 function listAssetSets(lib, project, includeHidden = false) {
@@ -839,15 +852,22 @@ function textureStamp(file) {
 }
 
 /** Plan filesystem operations for files and exported maps that are not already in place. */
-function planOrganize(lib, { root = libraryRoot(lib), ids, setsOnly = false, skipped = [], modelName } = {}) {
+function planOrganize(lib, { root = libraryRoot(lib), ids, setsOnly = false, skipped = [], modelName, relocateSet = false } = {}) {
   const ops = [], taken = new Set(), claimedMoves = new Map(), claimedCopies = new Map();
+  const owners = new Map();
+  for (const asset of lib.assets) {
+    for (const file of new Set([asset.file, ...(asset.locations || []), ...(asset.versions || []).map((v) => v.file),
+      ...Object.values(asset.maps || {}), ...Object.values(asset.texture_files || {})].filter(Boolean).map((f) => path.resolve(f).toLowerCase()))) {
+      owners.set(file, (owners.get(file) || 0) + 1);
+    }
+  }
   function planFile(id, from, dir, copy, name) {
     if (!exists(from) || samePath(path.dirname(from), dir)) return;
     const key = path.resolve(from).toLowerCase();
     const copyKey = key + "\0" + dir.toLowerCase();
     const prior = claimedMoves.get(key) || claimedCopies.get(copyKey);
     const to = prior || freeName(dir, from, taken, name);
-    const op = prior ? "alias" : copy || !under(from, root) ? "copy" : "move";
+    const op = prior ? "alias" : copy || !under(from, root) || owners.get(key) > 1 ? "copy" : "move";
     if (op === "move") claimedMoves.set(key, to);
     if (op === "copy") claimedCopies.set(copyKey, to);
     ops.push({ id, from, to, op });
@@ -855,9 +875,13 @@ function planOrganize(lib, { root = libraryRoot(lib), ids, setsOnly = false, ski
   }
   for (const a of lib.assets) {
     if (ids && !ids.includes(a.id)) continue;
-    if (!exists(a.file)) continue;
+    if (!exists(a.file)) {
+      skipped.push({ id: a.id, file: a.file, reason: "File is missing" });
+      continue;
+    }
     const grouped = setRoot(a, root);
     if (setsOnly && !grouped) continue;
+    const placeInSeries = relocateSet || !!grouped;
     // A file already in the folder of any of its categories stays there (several categories, one folder).
     const homes = cats(a).map((c) => organizeTarget({ ...a, categories: [c] }, root));
     const current = path.dirname(a.file);
@@ -876,7 +900,7 @@ function planOrganize(lib, { root = libraryRoot(lib), ids, setsOnly = false, ski
     }
     const files = a.kind === "texture" ? [...new Set(Object.values(a.maps || {}).concat(a.file))] : [a.file];
     let modelFile = a.file;
-    for (const f of files) modelFile = planFile(a.id, f, dir, !!grouped || a.kind === "model",
+    for (const f of files) modelFile = planFile(a.id, f, dir, !placeInSeries && a.kind === "model",
       a.kind === "model" && modelName ? modelName : undefined) || modelFile;
     if (a.kind === "model") {
       const stem = path.basename(modelFile, path.extname(modelFile));
@@ -885,11 +909,19 @@ function planOrganize(lib, { root = libraryRoot(lib), ids, setsOnly = false, ski
       if (model?.maps.length) {
         const textureDir = path.join(grouped || path.dirname(dir), "Textures", stem);
         const fresh = a.texture_source === textureStamp(a.file);
+        const oldTextureDir = path.join(current, path.basename(a.file, path.extname(a.file)) + "_textures");
         for (const image of model.maps) {
           const existing = fresh && a.texture_files?.[image.name];
           if (existing && samePath(path.dirname(existing), textureDir) && exists(existing)) continue;
+          const legacy = path.join(oldTextureDir, image.name);
+          const reusable = existing && exists(existing) ? existing : legacy;
+          if (placeInSeries && ((existing && reusable === existing) || embeddedMaps.sameMap(a.file, image, legacy))) {
+            planFile(a.id, reusable, textureDir, false);
+            ops.at(-1).textureMap = image.name;
+            continue;
+          }
           const to = freeName(textureDir, path.join(path.dirname(a.file), image.name), taken);
-          ops.push({ id: a.id, from: a.file, to, op: "export", image });
+          ops.push({ id: a.id, from: a.file, to, op: "export", image, textureMap: image.name });
         }
       }
     }
@@ -910,18 +942,21 @@ function reverseFileOps(ops) {
   }
 }
 
-function organizeLibrary(lib, { root = libraryRoot(lib), ids, setsOnly, modelName } = {}) {
+function organizeLibrary(lib, { root = libraryRoot(lib), ids, setsOnly, modelName, priorSets } = {}) {
   const skipped = [];
-  const ops = planOrganize(lib, { root, ids, setsOnly, skipped, modelName });
+  const ops = planOrganize(lib, { root, ids, setsOnly, skipped, modelName, relocateSet: !!priorSets });
+  if (priorSets && skipped.length) throw new Error(skipped.map((item) => path.basename(item.file) + ": " + item.reason).join("\n"));
   if (!ops.length) return { moved: 0, copied: 0, exported: 0, skipped, root };
   const snapshot = {};
-  for (const a of lib.assets.filter((a) => ops.some((o) => o.id === a.id))) {
+  const affected = new Set([...ops.map((o) => o.id), ...Object.keys(priorSets || {})]);
+  for (const a of lib.assets.filter((a) => affected.has(a.id))) {
     snapshot[a.id] = JSON.parse(JSON.stringify({ file: a.file, maps: a.maps, source: a.source, locations: a.locations ?? null,
       versions: a.versions, texture_files: a.texture_files, texture_source: a.texture_source }));
+    if (priorSets) snapshot[a.id].asset_set = priorSets[a.id];
   }
   const projectsBefore = JSON.parse(JSON.stringify(lib.projects));
   const enabledByAsset = new Map(lib.assets.map((a) => [a.id, isVisible(lib, a)]));
-  const done = [];
+  const done = [], movedFiles = new Map();
   // Freeze reference images before files move away from their neighbours.
   for (const a of lib.assets) if (a.kind === "model" && ops.some((o) => o.id === a.id)) {
     const refs = referencesFor(a);
@@ -930,12 +965,14 @@ function organizeLibrary(lib, { root = libraryRoot(lib), ids, setsOnly, modelNam
   try {
     for (const o of ops) {
       fs.mkdirSync(path.dirname(o.to), { recursive: true });
-      if (o.op === "export") embeddedMaps.writeMap(snapshot[o.id].file, o.image, o.to);
-      else if (o.op !== "alias") {
+      if (o.op === "export") {
+        embeddedMaps.writeMap(movedFiles.get(o.from) || o.from, o.image, o.to);
+      } else if (o.op !== "alias") {
         fs.copyFileSync(o.from, o.to, fs.constants.COPYFILE_EXCL);
         if (o.op === "move") {
           try { fs.unlinkSync(o.from); }
           catch (error) { fs.unlinkSync(o.to); throw error; }
+          movedFiles.set(o.from, o.to);
         }
       }
       const { image, ...record } = o;
@@ -947,10 +984,10 @@ function organizeLibrary(lib, { root = libraryRoot(lib), ids, setsOnly, modelNam
   }
   for (const o of ops) {
     const a = lib.assets.find((x) => x.id === o.id);
-    if (o.op === "export") {
+    if (o.textureMap) {
       if (a.texture_source !== textureStamp(a.file)) a.texture_files = {};
       a.texture_source = textureStamp(a.file);
-      (a.texture_files ??= {})[o.image.name] = o.to;
+      (a.texture_files ??= {})[o.textureMap] = o.to;
       continue;
     }
     if (a.file === o.from) {
@@ -989,6 +1026,10 @@ function undoOrganize(lib) {
     const snap = log.snapshot[a.id];
     if (!snap) continue;
     a.file = snap.file; if (snap.maps) a.maps = snap.maps; a.source = snap.source;
+    if (Object.hasOwn(snap, "asset_set")) {
+      if (snap.asset_set === null) delete a.asset_set;
+      else a.asset_set = snap.asset_set;
+    }
     if (Object.hasOwn(snap, "locations")) a.locations = snap.locations ?? undefined;
     if (snap.versions) a.versions = snap.versions;
     a.texture_files = snap.texture_files;
@@ -1016,6 +1057,10 @@ function addAsset(lib, opts, by = "agent") {
     ...opts, project: opts.project || request.project, asset_set: opts.asset_set ?? request.asset_set,
     max_triangles: opts.max_triangles ?? request.max_triangles, replaces: opts.replaces || request.replaces,
   };
+  if (opts.group_with) {
+    const variant = findAsset(lib, opts.group_with);
+    opts = { ...opts, project: opts.project || variant.project, asset_set: opts.asset_set ?? (assetSet(variant) || undefined) };
+  }
   const ext = path.extname(file).toLowerCase();
   const kind = opts.kind || (MODEL_EXT.has(ext) ? "model" : "texture");
   if (opts.replaces) {
@@ -1023,7 +1068,7 @@ function addAsset(lib, opts, by = "agent") {
     // A replacement may come from outside the set, so capture inferred membership first.
     const name = opts.asset_set ?? (assetSet(asset) || undefined);
     replaceFile(lib, opts.replaces, file, opts.note || "Fixed version", by);
-    if (typeof name === "string") asset.asset_set = name.trim();
+    if (typeof name === "string") asset.asset_set = setName(lib, opts.project || asset.project, name);
     if (opts.project) asset.project = opts.project;
     asset.source = cleanSource({
       ...asset.source, ...cleanSource({ image: opts.source_image, tool: opts.tool, run_ids: opts.run_ids, budget: opts.max_triangles }),
@@ -1047,7 +1092,7 @@ function addAsset(lib, opts, by = "agent") {
     versions: [], review: { decision: "unreviewed", flags: [], notes: opts.note || "", updated: null, by: null },
     created: now, updated: now, added_by: by,
   };
-  if (typeof opts.asset_set === "string") asset.asset_set = opts.asset_set.trim();
+  if (typeof opts.asset_set === "string") asset.asset_set = setName(lib, asset.project, opts.asset_set);
   normalizeCategories(asset);
   lib.assets.push(asset);
   if (opts.group_with) linkAssets(lib, [opts.group_with, asset.id]);
@@ -1163,11 +1208,32 @@ function setReview(lib, id, { decision, flags, notes, append_note } = {}, by = "
 function updateAsset(lib, id, fields) {
   const a = findAsset(lib, id);
   for (const k of ["name", "project", "folder"]) if (typeof fields[k] === "string" && fields[k].trim()) a[k] = fields[k].trim();
-  if (typeof fields.asset_set === "string") a.asset_set = fields.asset_set.trim();
+  if (typeof fields.asset_set === "string") a.asset_set = setName(lib, a.project, fields.asset_set);
   if (Array.isArray(fields.categories) && fields.categories.length) { a.categories = fields.categories; normalizeCategories(a); }
   else if (fields.category) { validateCategory(a.kind, fields.category); a.categories = [fields.category, ...(a.categories || []).filter((c) => c !== fields.category)]; normalizeCategories(a); }
   a.updated = new Date().toISOString();
   return a;
+}
+
+/** Assign selected assets together and place their files in the corresponding Windows folders. */
+function assignAssetSet(ids, name, by = "app") {
+  if (!Array.isArray(ids) || !ids.length) throw new Error("Select at least one asset.");
+  const lib = load();
+  const assets = [...new Set(ids)].map((id) => findAsset(lib, id));
+  const project = assets[0].project;
+  if (assets.some((a) => a.project !== project)) throw new Error("Select assets from one project when assigning a series.");
+  const series = setName(lib, project, name);
+  const priorSets = Object.fromEntries(assets.map((a) => [a.id, a.asset_set ?? null]));
+  for (const a of assets) updateAsset(lib, a.id, { asset_set: series });
+  const previous = lib.organize_log;
+  const result = organizeLibrary(lib, { ids: assets.map((a) => a.id), priorSets });
+  try {
+    save(lib, by);
+  } catch (error) {
+    if (lib.organize_log !== previous) reverseFileOps(lib.organize_log.ops);
+    throw error;
+  }
+  return { ...result, project, asset_set: series, folder: setRoot(assets[0], result.root), assets: assets.map(summary) };
 }
 
 /** Files that belong to one catalog entry: the model file, or every map of a texture set. Never source images. */
@@ -1474,6 +1540,6 @@ module.exports = {
   setDataDir, dataDir, libraryPath, thumbsDir, load, save, mutate, emptyLibrary,
   slugify, normTag, autoTags, classifyModel, classifyTexture, measureGlb, splitMap,
   importFolder, importTextureLibrary, addAsset, replaceFile, setCategory, editTags, setReview, updateAsset,
-  assetSet, listAssetSets, registerAsset,
+  assetSet, listAssetSets, registerAsset, assignAssetSet,
   libraryRoot, planOrganize, organizeLibrary, undoOrganize, imageSize, imageFileSize, rewriteGlbImages, relinkMoved, locateSource, resolveMoved, missingCount, listSources, setSourceEnabled, isVisible, visibleAssets, removeSource, clearLibrary, classifyModels, normalizeCategories, findDuplicates, resolveDuplicate, identicalFiles, editCategories, deleteAsset, ownedFiles, groupMembers, linkAssets, unlinkAsset, autoGroup, referencesFor, restoreVersion, findAsset, search, summary, needsFix, tagCounts, createRequest, updateRequest, completeRequest,
 };

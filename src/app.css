@@ -141,6 +141,9 @@ dialog h2 { margin: 0 0 10px; font-size: 16px; }
 dialog form { display: flex; flex-direction: column; gap: 8px; }
 dialog textarea, dialog input[type=number] { width: 100%; }
 .check-line, .reference-choice { display: flex; gap: 8px; align-items: center; }
+.series-bar { display: flex; gap: 8px; align-items: center; padding: 0 12px 6px; }
+.series-bar[hidden] { display: none; }
+.card[aria-pressed="true"] { outline: 2px solid #4c8dff; outline-offset: -2px; }
 #modly-image-name { min-width: 0; overflow-wrap: anywhere; }
 #modly-status { overflow-wrap: anywhere; }
 #modly-progress { width: 100%; accent-color: var(--accent); }

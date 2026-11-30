@@ -13,6 +13,9 @@
   let thumbBusy = false;
   let modlyImage = null;
   let modlyRunning = false;
+  let selectingSeries = false;
+  let assigningSeries = false;
+  const seriesSelection = new Set();
 
   function el(tag, props = {}, ...children) {
     const n = document.createElement(tag);
@@ -102,7 +105,7 @@
       }
       return true;
     });
-    if ($("group-toggle").checked) {
+    if ($("group-toggle").checked && !selectingSeries) {
       // One card per variant group: the approved member if any, otherwise the first match.
       const best = new Map();
       for (const a of list) {
@@ -382,8 +385,15 @@
     const src = thumbUrl(a);
     const d = decision(a);
     const sub = a.kind === "model" ? (a.triangles ? fmt.format(a.triangles) + " tris · " : "") + cats(a).join(", ") : cats(a).join(", ") + " · " + Object.keys(a.maps || {}).length + " maps";
-    const node = el("button", { class: "card", type: "button", "aria-selected": String(a.id === state.selected), dataset: { id: a.id },
-      onclick: () => select(a.id) },
+    const node = el("button", { class: "card", type: "button", "aria-selected": String(!selectingSeries && a.id === state.selected),
+      "aria-pressed": selectingSeries ? String(seriesSelection.has(a.id)) : undefined, dataset: { id: a.id },
+      onclick: (event) => {
+        if (!selectingSeries) return select(a.id);
+        if (seriesSelection.has(a.id)) seriesSelection.delete(a.id);
+        else seriesSelection.add(a.id);
+        event.currentTarget.setAttribute("aria-pressed", String(seriesSelection.has(a.id)));
+        renderSeriesBar();
+      } },
       el("div", { class: "thumb " + a.kind },
         src ? el("img", { src, alt: "", loading: "lazy", decoding: "async" }) : el("span", { class: "ph" }, a.kind === "model" ? "rendering…" : "loading…"),
         d !== "unreviewed" || needsFix(a) ? el("span", { class: "badge " + d }, needsFix(a) && d === "unreviewed" ? "Flagged" : DECISION_LABEL[d]) : null,
@@ -396,6 +406,7 @@
     const showRequests = state.view === "requests";
     $("grid-wrap").hidden = showRequests;
     $("requests-view").hidden = !showRequests;
+    renderSeriesBar();
     if (showRequests) { renderRequests(); $("count").textContent = ""; return; }
     const list = results();
     $("count").textContent = fmt.format(list.length);
@@ -406,6 +417,38 @@
     if (!lib.assets.length) say(lib.hidden_count
       ? "No source is ticked. Tick a folder under Sources to show its models, or use + Import to add a new folder."
       : "The library is empty. Use + Import to add a folder of models or textures.");
+  }
+
+  function renderSeriesBar() {
+    $("series-bar").hidden = state.view === "requests";
+    $("series-select").setAttribute("aria-pressed", String(selectingSeries));
+    $("series-select").textContent = selectingSeries ? "Done selecting" : "Select assets";
+    $("series-select-all").hidden = !selectingSeries;
+    $("series-assign").hidden = !selectingSeries;
+    $("series-assign").disabled = !seriesSelection.size;
+    $("series-count").hidden = !selectingSeries;
+    $("series-count").textContent = fmt.format(seriesSelection.size) + " selected";
+  }
+
+  function openSeries() {
+    const assets = lib.assets.filter((a) => seriesSelection.has(a.id));
+    if (!assets.length) return;
+    const project = assets[0].project;
+    if (assets.some((a) => a.project !== project)) {
+      say("Select assets from one project to assign a series.");
+      return;
+    }
+    $("series-names").replaceChildren(...setChoices(project));
+    $("series-name").value = assets.every((a) => a.asset_set === assets[0].asset_set) ? assets[0].asset_set || "" : "";
+    $("series-summary").textContent = project + " · " + fmt.format(assets.length) + " selected assets";
+    $("series-status").textContent = "";
+    $("dlg-series").showModal();
+  }
+
+  function seriesDone(result) {
+    return result.asset_set
+      ? "Organized " + result.assets.length + " assets in " + result.folder
+      : "Cleared the asset series and reorganized the files.";
   }
 
   function renderRequests() {
@@ -1031,6 +1074,44 @@
     });
     $("btn-export").addEventListener("click", async () => { const p = await call(api.exportLibrary); if (p) say("Exported to " + p); });
     $("query").addEventListener("input", () => { state.limit = PAGE; renderGrid(); });
+    $("series-select").addEventListener("click", () => {
+      selectingSeries = !selectingSeries;
+      if (!selectingSeries) seriesSelection.clear();
+      renderGrid();
+    });
+    $("series-select-all").addEventListener("click", () => {
+      for (const asset of results()) seriesSelection.add(asset.id);
+      renderGrid();
+    });
+    $("series-assign").addEventListener("click", openSeries);
+    $("series-cancel").addEventListener("click", () => $("dlg-series").close());
+    $("dlg-series").addEventListener("cancel", (event) => { if (assigningSeries) event.preventDefault(); });
+    $("series-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const name = $("series-name").value.trim();
+      if (assigningSeries || !name) return;
+      assigningSeries = true;
+      $("series-save").disabled = true;
+      $("series-cancel").disabled = true;
+      $("series-status").textContent = "Organizing files…";
+      try {
+        const result = await api.assignAssetSet([...seriesSelection], name);
+        $("dlg-series").close();
+        selectingSeries = false;
+        seriesSelection.clear();
+        await reload();
+        $("query").value = "";
+        setFilter({ project: result.project, assetSet: result.asset_set });
+        renderInspector(true);
+        say(seriesDone(result));
+      } catch (error) {
+        $("series-status").textContent = error.message;
+      } finally {
+        assigningSeries = false;
+        $("series-save").disabled = false;
+        $("series-cancel").disabled = false;
+      }
+    });
     $("sort").addEventListener("change", renderGrid);
     $("tris-filter").addEventListener("change", () => { state.limit = PAGE; renderSidebar(); renderGrid(); });
     $("zoom").addEventListener("input", () => {
@@ -1047,10 +1128,14 @@
     $("insp-set").addEventListener("change", async () => {
       const a = selectedAsset();
       if (!a) return;
-      Object.assign(a, await call(api.updateAsset, a.id, { asset_set: $("insp-set").value }));
-      renderSidebar();
-      renderGrid();
-      say("Asset set updated. Use Organize files into folders to apply the layout.");
+      try {
+        const result = await call(api.assignAssetSet, [a.id], $("insp-set").value);
+        await reload();
+        renderInspector(true);
+        say(seriesDone(result));
+      } catch {
+        $("insp-set").value = a.asset_set || "";
+      }
     });
     $("review").addEventListener("submit", (e) => { e.preventDefault(); flushReview(); });
     $("notes").addEventListener("input", () => saveReviewSoon(700));

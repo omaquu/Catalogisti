@@ -67,6 +67,12 @@
       <input id="zoom" type="range" min="120" max="320" value="180" aria-label="Card size">
     </header>
     <div id="chips" class="chips" hidden></div>
+    <div id="series-bar" class="series-bar">
+      <button id="series-select" type="button" aria-pressed="false">Select assets</button>
+      <button id="series-select-all" type="button" hidden>Select search results</button>
+      <button id="series-assign" class="primary" type="button" hidden>Assign to series…</button>
+      <span id="series-count" class="hint" role="status" hidden></span>
+    </div>
     <p id="message" class="message" role="status" aria-live="polite"></p>
     <div id="grid-wrap" class="grid-wrap"><div id="grid" class="grid"></div></div>
     <section id="requests-view" class="requests" hidden></section>
@@ -97,7 +103,7 @@
         <div id="tags" class="tags"></div>
       </div>
       <div class="field-row">
-        <label for="insp-set">Asset set</label>
+        <label for="insp-set">Asset series</label>
         <input id="insp-set" type="text" list="set-names" maxlength="100" placeholder="Choose or name a set">
       </div>
       <datalist id="set-names"></datalist>
@@ -142,6 +148,22 @@
   </form>
 </dialog>
 
+<dialog id="dlg-series">
+  <form id="series-form">
+    <h2>Assign assets to a series</h2>
+    <p id="series-summary"></p>
+    <label for="series-name">Series name</label>
+    <input id="series-name" type="text" list="series-names" maxlength="100" required>
+    <datalist id="series-names"></datalist>
+    <p class="hint">Catalogisti puts the selected models and textures in the same Windows series folder when you save.</p>
+    <p id="series-status" class="hint" role="status"></p>
+    <div class="dlg-foot">
+      <button id="series-cancel" type="button">Cancel</button>
+      <button id="series-save" type="submit" class="primary">Save and organize files</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="dlg-request">
   <form method="dialog">
     <h2 id="req-title">Request an asset</h2>
@@ -168,7 +190,7 @@
     <label class="check-line"><input id="org-sets-only" type="checkbox"> Organize asset sets only</label>
     <p id="org-plan" role="status"></p>
     <p id="org-skipped" class="hint" hidden></p>
-    <p class="hint">Models, reference images and set files are copied to their new catalog paths, preserving links in other apps. Embedded maps are exported into Textures. Independent texture files inside the library are moved. The last run can be undone.</p>
+    <p class="hint">Files in a series are moved within the library. External files, shared files and reference images are copied. Embedded maps are saved in Textures. The last run can be undone.</p>
     <div class="dlg-foot"><button id="org-undo" type="button" hidden>Undo last organize</button><button value="cancel" type="submit">Cancel</button><button value="ok" id="org-ok" class="primary" type="submit">Organize</button></div>
   </form>
 </dialog>

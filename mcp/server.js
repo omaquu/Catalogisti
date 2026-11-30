@@ -16,7 +16,7 @@ const store = require("./store");
 const readline = require("readline");
 
 const AGENT = process.env.CATALOGISTI_AGENT || "agent";
-const VERSION = (() => { try { return require("../package.json").version; } catch { return "2.7.0"; } })();
+const VERSION = (() => { try { return require("../package.json").version; } catch { return "2.7.1"; } })();
 
 const str = (description) => ({ type: "string", description });
 const arr = (description) => ({ type: "array", items: { type: "string" }, description });
@@ -44,6 +44,11 @@ const TOOLS = [
     name: "list_asset_sets",
     description: "List asset sets by project with counts of model entries, texture entries and exported maps. Use the returned name and project with search_assets. Model records include texture_files for exported material maps.",
     inputSchema: { type: "object", properties: { project: str("Project name"), include_hidden: { type: "boolean" } } },
+  },
+  {
+    name: "assign_asset_set",
+    description: "Put existing models and texture entries from one project in the same asset series and organize their Windows files immediately. Use asset IDs from search_assets. Reuse the existing series name from list_asset_sets. Choose membership from the owner's request or project references. Use this for any series, such as the helmet, cuirass, gloves and boots of the same armor set. Pass an empty asset_set to clear membership.",
+    inputSchema: { type: "object", properties: { ids: arr("IDs of the related model and texture entries"), asset_set: assetSet }, required: ["ids", "asset_set"] },
   },
   {
     name: "get_asset",
@@ -87,7 +92,7 @@ const TOOLS = [
   },
   {
     name: "update_asset",
-    description: "Rename an asset, replace its categories, or change its project, folder or asset set. An empty asset_set clears membership. Organize files in Catalogisti applies the folder layout.",
+    description: "Rename an asset, replace its categories, or change its project, folder or asset set metadata. For a file move to a series folder, call assign_asset_set.",
     inputSchema: { type: "object", properties: { id: str("Asset id"), name: str("New name"), categories: arr("Replaces all categories"), category: str("Make this the main category"), project: str("Project"), folder: str("Folder"), asset_set: assetSet }, required: ["id"] },
   },
   {
@@ -195,6 +200,7 @@ function call(name, a = {}) {
   switch (name) {
     case "search_assets": return store.search(store.load(), a);
     case "list_asset_sets": return store.listAssetSets(store.load(), a.project, a.include_hidden);
+    case "assign_asset_set": return store.assignAssetSet(a.ids, a.asset_set, AGENT);
     case "get_asset": {
       const lib = store.load();
       const asset = store.findAsset(lib, a.id);
@@ -291,7 +297,7 @@ function handle(msg) {
       protocolVersion: params?.protocolVersion || "2024-11-05",
       capabilities: { tools: {} },
       serverInfo: { name: "catalogisti", version: VERSION },
-      instructions: "Catalogisti is the owner's 3D model and texture library. Search it before generating assets, reuse existing tags (list_tags), and record review findings with set_review append_note. Use list_asset_sets to discover grouped assets and pass project and asset_set to search_assets or add_asset. Read current file and texture_files paths from get_asset. Generate new models in Modly with Hunyuan Shape 2.1, Optimize Mesh and TRELLIS.2 Texture Mesh.",
+      instructions: "Catalogisti is the owner's 3D model and texture library. When the task or project references establish that assets are parts of the same series, use one project and one asset_set for them. For an armor set this includes its helmet, body armor, arms, legs and their textures. Search list_asset_sets for the existing series and reuse its name. Call assign_asset_set for existing related assets to organize their Windows files, and pass project and asset_set to add_asset for new ones. Read current file and texture_files paths from get_asset. Search the catalog before generating assets and use Hunyuan Shape 2.1, Optimize Mesh and TRELLIS.2 Texture Mesh in Modly.",
     } });
   }
   if (method === "ping") return send({ jsonrpc: "2.0", id, result: {} });

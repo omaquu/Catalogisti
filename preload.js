@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld("catalogisti", {
   importTextureLibrary: (file) => call("import:textureLibrary", file),
   importFiles: () => call("import:files"),
   updateAsset: (id, fields) => call("asset:update", id, fields),
+  assignAssetSet: (ids, name) => call("asset:assign-set", ids, name),
   editTags: (id, add, remove) => call("asset:tags", id, add, remove),
   editCategories: (id, add, remove) => call("asset:categories", id, add, remove),
   resolveDuplicate: (id, into, action) => call("asset:resolveDuplicate", id, into, action),

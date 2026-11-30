@@ -39,12 +39,14 @@ and let AI agents use the same library through an MCP server.
   Model and reference paths outside the new layout remain available. Independent
   textures already inside the library are moved. Undo is available.
 - **Asset sets** share a folder under `<Project>/Sets/<Asset set>/`. Models go
-  in `Models/`, while material maps go in `Textures/<asset>/`. Set membership is
-  editable in the asset inspector. Catalogisti recognizes the existing Mindflower
-  Teal and Burgundy armour sets. Use **Organize files into folders** to apply
-  the layout. Check **Organize asset sets only** to limit the run. The catalog links
-  to the organized copies, and original paths stay available for saved workflows
-  and other apps. Embedded GLB maps are exported at their original resolution.
+  in `Models/`, while material maps go in `Textures/<asset>/`. Use **Select assets**
+  and **Assign to series** to put models and texture entries from the same project
+  in a named series. You can also edit the series of one item in the inspector.
+  The assignment organizes the selected files immediately. It moves managed
+  files that belong only to the selected asset and copies external or shared
+  files. References remain available at their original paths. Embedded GLB maps
+  are exported at their original resolution. Asset names do not determine series
+  membership.
 - **Modly MCP** generates a textured GLB from a reference image. Set the model
   name, destination project, optional asset set and target triangles. The
   workflow uses Hunyuan Shape 2.1, Optimize Mesh and TRELLIS.2 Texture Mesh
@@ -124,6 +126,7 @@ Node.js must be on the PATH. Tools:
 | `list_sources` | Folders the library reads from |
 | `search_assets` | Search by text, `tags` (all), `any_tags`, kind, category, project, `asset_set`, review, `needs_fix` |
 | `list_asset_sets` | Set names and asset counts by project |
+| `assign_asset_set` | Assign related model and texture IDs to a series and organize their Windows files |
 | `get_asset` | Full record: file, maps, triangles, source image/prompt, versions, review notes |
 | `find_or_request` | Find a usable asset for a need; if none, open a request with instructions |
 | `list_tags`, `list_categories` | Reuse existing tags and categories |
@@ -135,7 +138,9 @@ Node.js must be on the PATH. Tools:
 | `clean_model` | Report or remove loose floating pieces and fill small holes in a .glb (dry run by default) |
 | `delete_asset` | Remove from the catalog (the file stays on disk) |
 
-Pass `project` and `asset_set` to `add_asset` for a set member. Use
+Reuse the name from `list_asset_sets` when the owner's project references show
+that assets belong to the same series. Pass existing asset IDs to `assign_asset_set`.
+Pass `project` and `asset_set` to `add_asset` for a new set member. Use
 `get_asset` to read the current model, source and texture paths, including
 `texture_files` for maps exported from the model. Reconnect the Catalogisti MCP
 client after updating the app to refresh the tool schemas.
