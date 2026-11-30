@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld("catalogisti", {
   organizePlan: (setsOnly) => call("organize:plan", setsOnly),
   organizeRun: (setsOnly) => call("organize:run", setsOnly),
   modlyPickImage: () => call("modly:pick-image"),
+  modlyPickMesh: () => call("modly:pick-mesh"),
   modlyGenerate: (options) => call("modly:generate", options),
   onModlyProgress: (fn) => ipcRenderer.on("modly:progress", (_e, status) => fn(status)),
   organizeUndo: () => call("organize:undo"),

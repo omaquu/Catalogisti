@@ -116,15 +116,21 @@
       }
       return true;
     });
-    if ($("group-toggle").checked && !selectingSeries) {
-      // One card per variant group: the approved member if any, otherwise the first match.
+    if (!selectingSeries) {
+      const baseGroups = new Set(lib.assets.filter((a) => a.group && !a.rigged).map((a) => a.group));
+      const rigGroups = new Set(lib.assets.filter((a) => a.rigged && baseGroups.has(a.group)).map((a) => a.group));
+      const grouped = $("group-toggle").checked;
+      const collapse = (a) => a.group && (rigGroups.has(a.group) || grouped);
       const best = new Map();
       for (const a of list) {
-        if (!a.group) continue;
+        if (!collapse(a)) continue;
         const cur = best.get(a.group);
-        if (!cur || (decision(a) === "approved" && decision(cur) !== "approved")) best.set(a.group, a);
+        if (!cur) { best.set(a.group, a); continue; }
+        const preferred = rigGroups.has(a.group) && a.rigged !== cur.rigged ? !a.rigged
+          : decision(a) === "approved" && decision(cur) !== "approved";
+        if (preferred) best.set(a.group, a);
       }
-      list = list.filter((a) => !a.group || best.get(a.group) === a);
+      list = list.filter((a) => !collapse(a) || best.get(a.group) === a);
     }
     const sort = $("sort").value;
     const rank = { remove: 0, regenerate: 1, needs_fix: 2, unreviewed: 3, approved: 4 };
@@ -309,6 +315,17 @@
     $("modly-start").disabled = !file;
   }
 
+  function pickResumeMesh(file, runId) {
+    modlyContext.resumeMesh = file || undefined;
+    modlyContext.shapeRunId = runId;
+    const caption = $("modly-mesh-name");
+    caption.textContent = file ? base(file) : "";
+    caption.title = file || "";
+    $("modly-clear-mesh").hidden = !file;
+    $("modly-start").textContent = file ? "Optimize and texture" :
+      ({ retexture: "Retexture model", regenerate: "Regenerate model", generate: "Generate model" })[modlyContext.mode];
+  }
+
   function openModly({ mode = "generate", asset = selectedAsset(), image = null } = {}) {
     const current = asset;
     const dlg = $("dlg-modly");
@@ -326,7 +343,8 @@
     assetFields.hidden = assetFields.disabled = existing;
     const triangles = $("modly-triangles");
     triangles.hidden = triangles.disabled = retexture;
-    $("modly-start").textContent = retexture ? "Retexture model" : existing ? "Regenerate model" : "Generate model";
+    $("modly-resume").hidden = retexture;
+    pickResumeMesh(null);
     const projects = [...new Set(lib.assets.map((a) => a.project).filter(Boolean))].sort();
     $("modly-projects").replaceChildren(...projects.map((value) => el("option", { value })));
     $("modly-project").value = current?.project || state.project || (projects.includes("Mindflower") ? "Mindflower" : projects[0]) || "Unsorted";
@@ -369,7 +387,7 @@
       say(label + asset.name + " · " + fmt.format(asset.triangles) +
         (options.mode === "retexture" ? " triangles" : " / " + fmt.format(options.target) + " target triangles"));
     } catch (error) {
-      $("modly-status").textContent = error.message;
+      $("modly-status").textContent = error.message + (modlyContext?.resumeMesh ? " The GLB is ready for another Optimize and texture attempt." : "");
     } finally {
       modlyRunning = false;
       $("modly-progress").hidden = true;
@@ -577,7 +595,7 @@
     $("variants").replaceChildren(...(others.length ? members.map((x) => el("button", { type: "button", class: "variant" + (x.id === a.id ? " current" : ""),
       onclick: () => { if (x.id !== a.id) select(x.id); } },
       thumbUrl(x) ? el("img", { src: thumbUrl(x), alt: "" }) : el("span", { class: "ph" }),
-      el("span", {}, el("span", { class: "v-name" }, x.name + (x.id === a.id ? " (this)" : "")),
+      el("span", {}, el("span", { class: "v-name" }, x.rigged ? x.name.replace(/\s+\(?rigged\)?$/i, "") + " (Rigged)" : x.name),
         el("span", { class: "v-sub" }, (x.triangles ? fmt.format(x.triangles) + " tris · " : "") + base(x.file) + " · " + x.folder)),
       el("span", { class: "v-dec" }, approvedSibling(x) ? "Variant of approved" : DECISION_LABEL[decision(x)])))
       : [el("p", { class: "hint" }, "Not linked. Use “+ Link variant” to connect other versions of this " + a.kind + ".")]));
@@ -1108,9 +1126,15 @@
       if (file) pickModlyImage(file);
     });
     $("modly-form").addEventListener("submit", generateWithModly);
+    $("modly-pick-mesh").addEventListener("click", async () => {
+      const file = await call(api.modlyPickMesh);
+      if (file) pickResumeMesh(file);
+    });
+    $("modly-clear-mesh").addEventListener("click", () => pickResumeMesh(null));
     $("modly-close").addEventListener("click", () => $("dlg-modly").close());
     $("dlg-modly").addEventListener("cancel", (e) => { if (modlyRunning) e.preventDefault(); });
-    api.onModlyProgress(({ stage, progress, detail }) => {
+    api.onModlyProgress(({ stage, progress, detail, resumeMesh, shapeRunId }) => {
+      if (resumeMesh && modlyContext) pickResumeMesh(resumeMesh, shapeRunId);
       const bar = $("modly-progress");
       bar.hidden = false;
       if (typeof progress === "number") bar.value = progress;

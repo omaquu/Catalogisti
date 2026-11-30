@@ -111,6 +111,7 @@ app.whenReady().then(() => {
       const stats = store.relinkMoved(lib);
       if (stats.files || stats.source_images || stats.sources) { store.save(lib, "app"); lastOwnRevision = lib.revision; relinkNote = stats; }
     }
+    if (store.refreshRiggedVariants(lib)) { store.save(lib, "app"); lastOwnRevision = lib.revision; }
     const total = lib.assets.length;
     lib.assets = store.visibleAssets(lib).map((asset) => ({ ...asset, asset_set: store.assetSet(asset) }));
     lib.hidden_count = total - lib.assets.length;
@@ -182,6 +183,13 @@ app.whenReady().then(() => {
   handle("modly:pick-image", async () => {
     const { filePaths } = await dialog.showOpenDialog(win, { title: "Choose a reference image for Modly",
       properties: ["openFile"], filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp"] }] });
+    return filePaths[0] || null;
+  });
+  handle("modly:pick-mesh", async () => {
+    const startingFolder = path.join(app.getPath("documents"), "Modly", "workspace", "Default");
+    const { filePaths } = await dialog.showOpenDialog(win, { title: "Choose a GLB to resume Modly generation",
+      defaultPath: fs.existsSync(startingFolder) ? startingFolder : app.getPath("documents"),
+      properties: ["openFile"], filters: [{ name: "GLB models", extensions: ["glb"] }] });
     return filePaths[0] || null;
   });
   handle("modly:generate", async (options) => {

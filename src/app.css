@@ -141,6 +141,8 @@ dialog h2 { margin: 0 0 10px; font-size: 16px; }
 dialog form { display: flex; flex-direction: column; gap: 8px; }
 dialog textarea, dialog input[type=number] { width: 100%; }
 .check-line, .reference-choice { display: flex; gap: 8px; align-items: center; }
+#modly-resume[hidden] { display: none; }
+#modly-mesh-name { min-width: 0; overflow-wrap: anywhere; }
 .modly-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
 .modly-fields:not([hidden]) { display: grid; gap: 8px; }
 .series-bar { display: flex; gap: 8px; align-items: center; padding: 0 12px 6px; }

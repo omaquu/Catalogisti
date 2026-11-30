@@ -30,6 +30,8 @@ and let AI agents use the same library through an MCP server.
 - **Variants**: once one variant of a linked group is approved, the unreviewed
   others count as covered and leave the Unapproved list (marked "Variant of
   approved"), so the same model is not approved twice.
+  A model with a glTF skin and an unambiguous unrigged counterpart in the same
+  project and series appears on one card with a **Rigged** variant.
 - **Moved files are found again automatically**: by folder structure, or by file
   name and size anywhere under the library (also when another tool reorganized
   the folders). Two models with the same file name are never mixed up.
@@ -55,6 +57,9 @@ and let AI agents use the same library through an MCP server.
 - **Modly actions on assets** let you regenerate a selected model, retexture its
   existing GLB with TRELLIS.2, or generate from an image in the preview. Model
   regeneration and retexturing save the previous GLB in the version history.
+  **Use existing GLB** resumes at Optimize Mesh. If the Modly automation
+  capabilities endpoint is unavailable, Catalogisti uses Modly's mesh API to
+  optimize the GLB before texturing.
 - **Refresh sources** scans enabled imported model folders for new files and
   re-reads changed models. **Refresh thumbnail** redraws the selected model's
   card image from its current file.

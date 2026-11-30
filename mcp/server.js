@@ -16,7 +16,7 @@ const store = require("./store");
 const readline = require("readline");
 
 const AGENT = process.env.CATALOGISTI_AGENT || "agent";
-const VERSION = (() => { try { return require("../package.json").version; } catch { return "2.7.2"; } })();
+const VERSION = (() => { try { return require("../package.json").version; } catch { return "2.7.3"; } })();
 
 const str = (description) => ({ type: "string", description });
 const arr = (description) => ({ type: "array", items: { type: "string" }, description });
@@ -190,9 +190,9 @@ function howTo(req) {
 /** Fix paths of files whose folder was moved, so agents never get stale paths. */
 function healPaths() {
   const lib = store.load();
-  if (!store.missingCount(lib)) return;
-  const st = store.relinkMoved(lib);
-  if (st.files || st.source_images || st.sources) store.save(lib, AGENT);
+  const st = store.missingCount(lib) ? store.relinkMoved(lib) : null;
+  const rigged = store.refreshRiggedVariants(lib);
+  if (rigged || st?.files || st?.source_images || st?.sources) store.save(lib, AGENT);
 }
 
 function call(name, a = {}) {

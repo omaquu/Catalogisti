@@ -191,9 +191,18 @@ function classifyTexture(text) {
   return "Other";
 }
 
+function hasSkin(gltf) {
+  return (gltf.nodes || []).some((node) => node.mesh !== undefined && gltf.skins?.[node.skin]?.joints?.length);
+}
+
+function measureRig(file) {
+  if (/\.glb$/i.test(file)) return measureGlb(file).rigged;
+  try { return hasSkin(JSON.parse(fs.readFileSync(file, "utf-8"))); } catch { return false; }
+}
+
 /** Triangle count, embedded image count and local-space bounds from a .glb (reads only the JSON chunk). */
 function measureGlb(file) {
-  const out = { triangles: 0, images: 0, bounds: null, meshes: 0 };
+  const out = { triangles: 0, images: 0, bounds: null, meshes: 0, rigged: false };
   let fd;
   try {
     fd = fs.openSync(file, "r");
@@ -204,6 +213,7 @@ function measureGlb(file) {
     const jsonBuf = Buffer.alloc(jsonLen);
     fs.readSync(fd, jsonBuf, 0, jsonLen, 20);
     const gltf = JSON.parse(jsonBuf.toString("utf-8"));
+    out.rigged = hasSkin(gltf);
     const acc = gltf.accessors || [];
     const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
     for (const mesh of gltf.meshes || []) {
@@ -410,6 +420,7 @@ function importFolder(lib, root, { kind = "model", project, by = "app", refresh 
         id: uniqueId(lib, stem), kind: "model", name, category: categories[0], categories,
         tags: autoTags(stem, [meta.role, folder]), project, folder, file,
         triangles: m.triangles, embedded_images: m.images, textures: m.textures || [], bounds: m.bounds || meta.bounds_m || null,
+        rigged: m.rigged ?? measureRig(file),
         ...fileInfo(file),
         source: cleanSource({ image: meta.image, prompt: meta.prompt, tool: meta.geom_run_id ? "Modly" : meta.tool, run_ids: [meta.geom_run_id, meta.tex_run_id].filter(Boolean), budget: meta.faces || meta.max_faces }),
         versions: [], review: { decision: "unreviewed", flags: [], notes: "", updated: null, by: null },
@@ -459,6 +470,7 @@ function importFolder(lib, root, { kind = "model", project, by = "app", refresh 
     else if (parent) delete parent.enabled;
     else lib.projects.push({ name: project, path: root, kind, imported: now });
   }
+  if (kind === "model" && added.length) linkRiggedVariants(lib);
   const duplicates = added.length ? findDuplicates(lib, added) : [];
   for (const d of duplicates) lib.assets.find((x) => x.id === d.id).possible_duplicate_of = d.matches.map((m) => m.id);
   return { added: added.length, skipped: skipped.length, ids: added, duplicates, relinked };
@@ -480,10 +492,10 @@ function refreshModel(a, force = false) {
         if (force) throw new Error("Could not read a complete model from " + a.file);
         return false;
       }
-      Object.assign(a, { triangles: m.triangles, bounds: m.bounds, embedded_images: m.images, textures: m.textures || [] });
+      Object.assign(a, { triangles: m.triangles, bounds: m.bounds, embedded_images: m.images, textures: m.textures || [], rigged: m.rigged });
       delete a.texture_files;
       delete a.texture_source;
-    }
+    } else a.rigged = measureRig(a.file);
     a.size = stat.size;
     a.mtime = mtime;
     a.updated = new Date().toISOString();
@@ -501,6 +513,7 @@ function refreshSources(lib) {
   for (const source of sources) {
     ids.push(...importFolder(lib, source.path, { project: source.name, refresh: true }).ids);
   }
+  if (updated.length) linkRiggedVariants(lib);
   return { updated, ids, sources: sources.length };
 }
 
@@ -1131,7 +1144,8 @@ function addAsset(lib, opts, by = "agent") {
     categories: opts.categories || (opts.category ? [opts.category] : kind === "model" ? classifyModels(stem) : [classifyTexture(stem)]),
     tags: [...new Set([...(opts.tags || []).map(normTag), ...autoTags(stem)])].filter(Boolean),
     project: opts.project || "Unsorted", folder: opts.folder || path.basename(path.dirname(file)), file,
-    ...(kind === "model" ? { triangles: m.triangles || 0, embedded_images: m.images || 0, textures: m.textures || [], bounds: m.bounds || null } : { maps: { albedo: file, ...(opts.maps || {}) }, tiling: opts.tiling ?? true }),
+    ...(kind === "model" ? { triangles: m.triangles || 0, embedded_images: m.images || 0, textures: m.textures || [], bounds: m.bounds || null,
+      rigged: m.rigged ?? measureRig(file) } : { maps: { albedo: file, ...(opts.maps || {}) }, tiling: opts.tiling ?? true }),
     ...fileInfo(file),
     source: cleanSource({ image: opts.source_image, prompt: opts.prompt, tool: opts.tool, run_ids: opts.run_ids, budget: opts.max_triangles }),
     versions: [], review: { decision: "unreviewed", flags: [], notes: opts.note || "", updated: null, by: null },
@@ -1141,6 +1155,7 @@ function addAsset(lib, opts, by = "agent") {
   normalizeCategories(asset);
   lib.assets.push(asset);
   if (opts.group_with) linkAssets(lib, [opts.group_with, asset.id]);
+  if (kind === "model") linkRiggedVariants(lib);
   const dup = findDuplicates(lib, [asset.id])[0];
   if (dup) {
     const same = dup.matches.find((m) => {
@@ -1194,7 +1209,9 @@ function replaceFile(lib, id, file, note, by = "app") {
   Object.assign(a, fileInfo(file));
   if (a.kind === "model" && path.extname(file).toLowerCase() === ".glb") {
     const m = measureGlb(file);
-    a.triangles = m.triangles; a.embedded_images = m.images; a.textures = m.textures || []; a.bounds = m.bounds;
+    a.triangles = m.triangles; a.embedded_images = m.images; a.textures = m.textures || []; a.bounds = m.bounds; a.rigged = m.rigged;
+  } else if (a.kind === "model") {
+    a.rigged = measureRig(file);
   } else if (a.kind === "texture") {
     a.maps = { ...(a.maps || {}), albedo: file };
   }
@@ -1327,12 +1344,53 @@ function linkAssets(lib, ids) {
 function unlinkAsset(lib, id) {
   const a = findAsset(lib, id);
   const g = a.group;
+  if (g && a.kind === "model") {
+    const opposite = groupMembers(lib, a).filter((member) => member.id !== a.id && member.rigged !== a.rigged);
+    if (opposite.length) a.not_duplicate_of = [...new Set([...(a.not_duplicate_of || []), ...opposite.map((member) => member.id)])];
+  }
   delete a.group;
   if (g) {
     const rest = lib.assets.filter((x) => x.group === g);
     if (rest.length === 1) delete rest[0].group;
   }
   return a;
+}
+
+function linkRiggedVariants(lib) {
+  const models = lib.assets.filter((a) => a.kind === "model" && typeof a.rigged === "boolean");
+  const cleanKey = (text) => String(text).toLowerCase().replace(/[\s_.(-]+rigged\)?$/i, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const keys = (a) => [cleanKey(a.name), cleanKey(path.basename(a.file, path.extname(a.file)))];
+  const bases = new Map();
+  const scope = (a) => a.project + "\0" + assetSet(a).toLowerCase() + "\0";
+  for (const a of models.filter((a) => !a.rigged)) {
+    for (const key of new Set(keys(a).filter(Boolean))) {
+      const scoped = scope(a) + key;
+      if (!bases.has(scoped)) bases.set(scoped, []);
+      bases.get(scoped).push(a);
+    }
+  }
+  let linked = 0;
+  for (const rig of models.filter((a) => a.rigged)) {
+    const candidates = [...new Set(keys(rig).flatMap((key) => bases.get(scope(rig) + key) || []))].filter((base) =>
+      !rig.not_duplicate_of?.includes(base.id) && !base.not_duplicate_of?.includes(rig.id));
+    if (candidates.length !== 1) continue;
+    const base = candidates[0];
+    if (base.group && rig.group) continue;
+    linkAssets(lib, [base.id, rig.id]);
+    linked++;
+  }
+  return linked;
+}
+
+function refreshRiggedVariants(lib) {
+  let changed = false;
+  for (const a of lib.assets) {
+    if (a.kind !== "model" || typeof a.rigged === "boolean" || !exists(a.file)) continue;
+    a.rigged = measureRig(a.file);
+    changed = true;
+  }
+  if (changed) linkRiggedVariants(lib);
+  return changed;
 }
 
 const VARIANT_SUFFIX = /([_\-. ](v\d+|gr|game[_-]?ready|textured|texture|tex|baked|bake|optimized|optimised|opt|reduced|decimated|lod\d|final|fixed|fix|triposg|trellis\d?|hunyuan|raw|high|low|hi|lo|\d{1,2}k|copy|new|old))+$/i;
@@ -1499,7 +1557,8 @@ function summary(a) {
   return {
     id: a.id, kind: a.kind, name: a.name, categories: a.categories || [a.category], tags: a.tags, locations: a.locations?.length ? [a.file, ...a.locations] : undefined, project: a.project, folder: a.folder,
     file: a.file, asset_set: assetSet(a) || undefined, texture_files: a.texture_files,
-    group: a.group || undefined, triangles: a.kind === "model" ? a.triangles : undefined, maps: a.kind === "texture" ? Object.keys(a.maps || {}) : undefined,
+    group: a.group || undefined, triangles: a.kind === "model" ? a.triangles : undefined, rigged: a.kind === "model" ? a.rigged : undefined,
+    maps: a.kind === "texture" ? Object.keys(a.maps || {}) : undefined,
     review: a.review?.decision || "unreviewed", flags: a.review?.flags || [], notes: a.review?.notes || "",
   };
 }
@@ -1587,6 +1646,6 @@ module.exports = {
   setDataDir, dataDir, libraryPath, thumbsDir, load, save, mutate, emptyLibrary,
   slugify, normTag, autoTags, classifyModel, classifyTexture, measureGlb, splitMap,
   importFolder, importTextureLibrary, addAsset, replaceFile, setCategory, editTags, setReview, updateAsset,
-  assetSet, listAssetSets, registerAsset, assignAssetSet, refreshModel, refreshSources,
+  assetSet, listAssetSets, registerAsset, assignAssetSet, refreshModel, refreshSources, refreshRiggedVariants,
   libraryRoot, planOrganize, organizeLibrary, undoOrganize, imageSize, imageFileSize, rewriteGlbImages, relinkMoved, locateSource, resolveMoved, missingCount, listSources, setSourceEnabled, isVisible, visibleAssets, removeSource, clearLibrary, classifyModels, normalizeCategories, findDuplicates, resolveDuplicate, identicalFiles, editCategories, deleteAsset, ownedFiles, groupMembers, linkAssets, unlinkAsset, autoGroup, referencesFor, restoreVersion, findAsset, search, summary, needsFix, tagCounts, createRequest, updateRequest, completeRequest,
 };

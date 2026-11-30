@@ -10,6 +10,7 @@ const store = require("./store");
 const SHAPE = "hunyuan3d-21-lowvram/generate";
 const OPTIMIZE = "mesh-optimizer/optimize";
 const TEXTURE = "trellis2/refine";
+const DEFAULT_API = "http://127.0.0.1:8765";
 const SHAPE_PARAMS = {
   precision: "int8", memory_profile: "low_memory", num_inference_steps: 50, octree_resolution: 384,
   num_chunks: 8000, guidance_scale: 5, remove_background: "on", seed: -1, remesh: "none",
@@ -47,8 +48,21 @@ async function connect() {
       if (result.isError || !payload?.ok) throw new Error(payload?.error?.message || result.content?.[0]?.text || "Modly MCP returned no data.");
       return payload.data;
     },
+    optimize: (mesh, target) => optimizeWithApi(mesh, target),
     close: () => client.close(),
   };
+}
+
+async function optimizeWithApi(mesh, target, fetchImpl = fetch) {
+  const url = new URL("/optimize/op/decimate", process.env.MODLY_API_URL || DEFAULT_API);
+  const response = await fetchImpl(url, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: mesh, params: { target_faces: target } }),
+    signal: AbortSignal.timeout(15 * 60 * 1000),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error("Modly mesh API (" + response.status + "): " + (body.detail || response.statusText));
+  return body;
 }
 
 function meshPath(workspace, run, expected) {
@@ -111,7 +125,7 @@ async function textureMesh(mcp, image, mesh, workspace, report, pause, target) {
   return { file: output.file, runs: [run.id], triangles: measured.triangles };
 }
 
-async function runWorkflow(mcp, image, target, report, pause = delay) {
+async function runWorkflow(mcp, image, target, report, pause = delay, { resumeMesh, shapeRunId } = {}) {
   const workspace = await workspaceFor(mcp);
   const runs = [];
   async function model(modelId, params, label) {
@@ -121,17 +135,41 @@ async function runWorkflow(mcp, image, target, report, pause = delay) {
     return meshPath(workspace, run);
   }
   async function optimize(from, triangles) {
-    const outputPath = path.posix.join(path.posix.dirname(from.relative), "catalogisti-" + randomUUID() + ".glb");
     const label = "Optimize Mesh";
     report({ stage: label, status: "starting" });
-    const run = await complete(mcp, "processRun", "create", {
-      process_id: OPTIMIZE, workspace_path: from.relative, outputPath,
-      params: { mesh_path: from.relative, target_faces: triangles },
-    }, label, report, pause);
-    runs.push(run.id);
-    return meshPath(workspace, run, outputPath);
+    if (from.relative && !useMeshApi) {
+      const outputPath = path.posix.join(path.posix.dirname(from.relative), "catalogisti-" + randomUUID() + ".glb");
+      try {
+        const run = await complete(mcp, "processRun", "create", {
+          process_id: OPTIMIZE, workspace_path: from.relative, outputPath,
+          params: { mesh_path: from.relative, target_faces: triangles },
+        }, label, report, pause);
+        runs.push(run.id);
+        return meshPath(workspace, run, outputPath);
+      } catch (error) {
+        if (!/\/automation\/capabilities/i.test(error.message)) throw error;
+        useMeshApi = true;
+      }
+    }
+    report({ stage: label, status: "running", detail: "Using the Modly mesh API" });
+    const output = await mcp.optimize(from.relative || from.file, triangles);
+    return meshPath(workspace, { output_path: output.path, output_url: output.url });
   }
-  const shape = await model(SHAPE, SHAPE_PARAMS, "Hunyuan Shape 2.1");
+  let useMeshApi = false;
+  let shape;
+  if (resumeMesh) {
+    if (!path.isAbsolute(resumeMesh) || !/\.glb$/i.test(resumeMesh) || !store.measureGlb(resumeMesh).triangles) {
+      throw new Error("Choose a valid GLB to continue from.");
+    }
+    const file = fs.realpathSync(resumeMesh);
+    const rel = path.relative(workspace, file);
+    const inside = rel && !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep);
+    shape = { file, relative: inside ? rel.split(path.sep).join("/") : undefined };
+    if (shapeRunId) runs.push(shapeRunId);
+  } else {
+    shape = await model(SHAPE, SHAPE_PARAMS, "Hunyuan Shape 2.1");
+  }
+  report({ stage: "Optimize Mesh", status: "starting", resumeMesh: shape.file, shapeRunId: runs[0] });
   let optimized = await optimize(shape, target);
   let measured = store.measureGlb(optimized.file).triangles;
   if (measured > target && target > 100) {
@@ -173,7 +211,7 @@ async function generate(options, report) {
   try {
     const result = mode === "retexture"
       ? await runRetexture(mcp, image, original.file, report)
-      : await runWorkflow(mcp, image, target, report);
+      : await runWorkflow(mcp, image, target, report, delay, { resumeMesh: options.resumeMesh, shapeRunId: options.shapeRunId });
     report({ stage: "Registering GLB in Catalogisti", status: "running" });
     if (original) {
       const current = store.findAsset(store.load(), original.id);
@@ -199,4 +237,4 @@ async function generate(options, report) {
   }
 }
 
-module.exports = { connect, generate, runWorkflow, runRetexture };
+module.exports = { connect, generate, runWorkflow, runRetexture, optimizeWithApi };

@@ -5,9 +5,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const store = require("../mcp/store");
-const { runWorkflow, runRetexture } = require("../mcp/modly");
+const { runWorkflow, runRetexture, optimizeWithApi } = require("../mcp/modly");
 
-function fixture(dir, name, triangles) {
+function fixture(dir, name, triangles, rigged = false) {
   const file = path.join(dir, name);
   const json = JSON.stringify({
     asset: { version: "2.0" }, buffers: [{ byteLength: 4 }], bufferViews: [{ buffer: 0, byteLength: 4 }],
@@ -15,6 +15,7 @@ function fixture(dir, name, triangles) {
     materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }],
     meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
     accessors: [{ count: triangles * 3 }, { count: triangles * 3 }],
+    ...(rigged ? { nodes: [{ mesh: 0, skin: 0 }, {}], skins: [{ joints: [1] }] } : {}),
   });
   const body = Buffer.from(json.padEnd(Math.ceil(json.length / 4) * 4));
   const glb = Buffer.alloc(28 + body.length + 4);
@@ -95,6 +96,29 @@ async function test() {
     assert.equal(texture.imagePath, image);
     assert.deepEqual(generated.runs, ["shape", "opt", "texture"]);
     messages.length = 0;
+    const fallbackCalls = [];
+    const fallback = {
+      call(tool, args) {
+        if (tool === "modly.processRun.create") throw new Error("GET /automation/capabilities failed.");
+        return mcp.call(tool, args);
+      },
+      async optimize(file, target) {
+        fallbackCalls.push({ file, target });
+        fixture(workspace, "fallback.glb", target);
+        return optimizeWithApi(file, target, async (url, options) => {
+          assert.equal(url.pathname, "/optimize/op/decimate");
+          assert.equal(options.method, "POST");
+          assert.deepEqual(JSON.parse(options.body), { path: shape, params: { target_faces: 7000 } });
+          return Response.json({ path: "fallback.glb" });
+        });
+      },
+    };
+    const resumed = await runWorkflow(fallback, image, 7000, () => {}, async () => {}, { resumeMesh: path.join(workspace, shape), shapeRunId: "previous-shape" });
+    assert.deepEqual(fallbackCalls, [{ file: shape, target: 7000 }]);
+    assert.equal(messages.find((m) => m.args?.modelId === "trellis2/refine").args.params.mesh_path, "fallback.glb");
+    assert.ok(!messages.some((m) => m.args?.modelId === "hunyuan3d-21-lowvram/generate"));
+    assert.deepEqual(resumed.runs, ["previous-shape", "texture"]);
+    messages.length = 0;
     const painted = await runRetexture(mcp, image, teal, () => {}, async () => {});
     assert.deepEqual(painted.runs, ["texture"]);
     assert.equal(messages.filter((m) => m.tool === "modly.workflowRun.createFromImage").length, 1);
@@ -165,6 +189,19 @@ async function test() {
     assert.equal(store.refreshModel(model, true), true);
     assert.notEqual(model.preview_token, token);
     assert.deepEqual(store.refreshSources(fresh).ids, []);
+
+    const models = store.emptyLibrary();
+    const base = store.addAsset(models, { file: fixture(workspace, "walker.glb", 1500), name: "Walker", project: "Skyport" });
+    const rigged = store.addAsset(models, { file: fixture(workspace, "walker_rigged.glb", 1500, true), name: "Walker", project: "Skyport" });
+    assert.equal(base.rigged, false);
+    assert.equal(rigged.rigged, true);
+    assert.ok(base.group && base.group === rigged.group);
+    const outsider = store.addAsset(models, { file: fixture(workspace, "walker_other.glb", 1600, true), name: "Walker", project: "Other" });
+    assert.equal(outsider.group, undefined);
+    store.unlinkAsset(models, rigged.id);
+    delete base.rigged;
+    assert.equal(store.refreshRiggedVariants(models), true);
+    assert.equal(rigged.group, undefined);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
