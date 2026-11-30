@@ -61,12 +61,22 @@ and let AI agents use the same library through an MCP server.
   capabilities endpoint is unavailable, Catalogisti uses Modly's mesh API to
   optimize the GLB before texturing.
 - **Refresh sources** scans enabled imported model folders for new files and
-  re-reads changed models. **Refresh thumbnail** redraws the selected model's
-  card image from its current file.
+  re-reads changed models, including same-name replacements. If an organized
+  model has a known changed source copy, refresh updates the managed GLB and
+  keeps its previous version. **Refresh thumbnail** redraws the selected
+  model's card image from its current file.
+- **Modly Library** previews GLBs from a folder you choose. **Approve and add
+  to Catalogisti** copies just the selected model to the destination project
+  and marks it approved. The originals stay in Modly. The regular source
+  refresh skips this review folder.
 - **Delete assets** from the grid with **Select assets → Delete selected**,
   or use the Delete button beside a specific linked variant. Files stay on
   disk unless you choose the Recycle Bin. Refresh skips unchanged models
   removed from the catalog. You can still import them yourself.
+- **Select multiple assets** with Ctrl-click or **Select assets**. Use
+  **Approve selected** to apply the Approved review to those entries together.
+  Catalog search uses current display names. Use `file:` for paths and `#`
+  for tags. Long prompts expand from a one-line preview.
 - **Ready vs unapproved**: Models/Textures and the category tree list approved
   assets; everything else is under Unapproved. Filter models by triangle count.
 - **Tags**: hover a tag to delete it, `+` to add; typing suggests existing tags

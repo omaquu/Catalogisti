@@ -94,7 +94,7 @@ app.on("child-process-gone", (_e, details) => {
 });
 
 app.whenReady().then(() => {
-  protocol.handle("asset", (request) => net.fetch(pathToFileURL(urlToPath(request.url)).toString()));
+  protocol.handle("asset", (request) => net.fetch(pathToFileURL(urlToPath(request.url)).toString(), { cache: "no-store" }));
   fs.mkdirSync(store.thumbsDir(), { recursive: true });
 
   // The window only sees assets of ticked sources; unticked ones keep their reviews in the file.
@@ -211,6 +211,26 @@ app.whenReady().then(() => {
   handle("sources:enable", (source, enabled) => mutate((lib) => store.setSourceEnabled(lib, source, enabled)));
   handle("sources:list", () => store.listSources(store.load()));
   handle("sources:refresh", () => mutate((lib) => store.refreshSources(lib)));
+  handle("modly-library:list", () => store.listModlyModels(store.load()));
+  handle("modly-library:choose", async () => {
+    const existing = store.load().settings?.modly_library;
+    const workspace = path.join(app.getPath("documents"), "Modly", "workspace");
+    const defaultPath = [existing, workspace, app.getPath("documents")].find((dir) => dir && fs.existsSync(dir));
+    const { filePaths } = await dialog.showOpenDialog(win, {
+      title: "Choose a folder to review in Modly Library", defaultPath, properties: ["openDirectory"],
+    });
+    if (!filePaths?.length) return null;
+    return mutate((lib) => {
+      (lib.settings ??= {}).modly_library = fs.realpathSync(filePaths[0]);
+      return store.listModlyModels(lib);
+    });
+  });
+  handle("modly-library:inspect", (file) => store.inspectModlyModel(store.load(), file));
+  handle("modly-library:approve", (options) => {
+    const result = store.approveModlyModel(options);
+    lastOwnRevision = store.load().revision;
+    return result;
+  });
   handle("sources:remove", (source) => mutate((lib) => store.removeSource(lib, source)));
   handle("library:clear", () => mutate((lib) => store.clearLibrary(lib)));
   handle("library:info", () => ({ dataDir: store.dataDir(), libraryFile: store.libraryPath(), mcp: mcpConfig(),
@@ -253,6 +273,7 @@ app.whenReady().then(() => {
   handle("asset:categories", (id, add, remove) => mutate((lib) => store.editCategories(lib, id, add, remove)));
   handle("asset:resolveDuplicate", (id, into, action) => mutate((lib) => store.resolveDuplicate(lib, id, into, action)));
   handle("asset:review", (id, review) => mutate((lib) => store.setReview(lib, id, review, "owner")));
+  handle("asset:approveMany", (ids) => mutate((lib) => store.approveAssets(lib, ids).length));
   handle("asset:deletePreview", (ids) => store.previewDeleteAssets(store.load(), ids));
   handle("asset:deleteMany", async (ids, confirmedFiles = []) => {
     const { removed, files } = mutate((lib) => {

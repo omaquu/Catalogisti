@@ -320,9 +320,12 @@ function rewriteGlbImages(file, outFile, resize) {
 
 function fileInfo(file) {
   const st = fs.statSync(file);
-  return { size: st.size, mtime: st.mtime.toISOString() };
+  return { size: st.size, mtime: st.mtime.toISOString(), file_stamp: fileStamp(st) };
 }
 
+function fileStamp(stat) {
+  return [stat.size, stat.mtimeMs, stat.ctimeMs, stat.ino].join(":");
+}
 function uniqueId(lib, base) {
   const ids = new Set(lib.assets.map((a) => a.id));
   let id = slugify(base), n = 2;
@@ -376,12 +379,13 @@ function readSidecars(dir) {
   return meta;
 }
 
-function walk(root, exts, out = []) {
+function walk(root, exts, out = [], excluded) {
+  if (excluded && under(root, excluded)) return out;
   let entries;
   try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return out; }
   for (const e of entries) {
     const p = path.join(root, e.name);
-    if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) walk(p, exts, out); }
+    if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) walk(p, exts, out, excluded); }
     else if (exts.has(path.extname(e.name).toLowerCase())) out.push(p);
   }
   return out;
@@ -405,7 +409,7 @@ function importFolder(lib, root, { kind = "model", project, by = "app", refresh 
   const now = new Date().toISOString();
   if (kind === "model") {
     const sidecars = new Map();
-    for (const file of walk(root, MODEL_EXT)) {
+    for (const file of walk(root, MODEL_EXT, [], refresh ? lib.settings?.modly_library : undefined)) {
       if (known.has(file.toLowerCase())) { skipped.push(file); continue; }
       const suppressed = lib.refresh_excluded?.[fileKey(file)];
       if (suppressed) {
@@ -489,8 +493,10 @@ function refreshModel(a, force = false) {
     return false;
   }
   const mtime = stat.mtime.toISOString();
-  const changed = a.size !== stat.size || a.mtime !== mtime;
-  if (!force && !changed) return false;
+  const stamp = fileStamp(stat);
+  const changed = a.size !== stat.size || a.mtime !== mtime ||
+    (a.file_stamp ? a.file_stamp !== stamp : stat.ctimeMs > Date.parse(a.updated || a.mtime) + 1000);
+  if (!force && !changed) { a.file_stamp = stamp; return false; }
   if (changed) {
     if (/\.glb$/i.test(a.file)) {
       const m = measureGlb(a.file);
@@ -504,23 +510,132 @@ function refreshModel(a, force = false) {
     } else a.rigged = measureRig(a.file);
     a.size = stat.size;
     a.mtime = mtime;
+    delete a.sha256;
     a.updated = new Date().toISOString();
   }
+  a.file_stamp = stamp;
   a.thumbnail = null;
   a.preview_token = crypto.randomUUID();
   return true;
 }
 
+function refreshCopiedModel(lib, a) {
+  if (!/\.glb$/i.test(a.file) || !under(a.file, libraryRoot(lib))) return false;
+  const current = fileStat(a.file);
+  if (!current) return false;
+  const watched = a.organized_source;
+  if (watched === null) return false;
+  const legacy = (a.locations || []).filter((file) => !samePath(file, a.file) && path.basename(file).toLowerCase() === path.basename(a.file).toLowerCase());
+  const source = watched?.file || (legacy.length === 1 ? legacy[0] : null);
+  if (!source || (lib.settings?.modly_library && under(source, lib.settings.modly_library))) return false;
+  const stat = fileStat(source);
+  if (!stat || (watched ? watched.stamp === fileStamp(stat) : Math.max(stat.mtimeMs, stat.ctimeMs) <= Math.max(current.mtimeMs, current.ctimeMs))) return false;
+  const measured = measureGlb(source);
+  if (!measured.triangles || embeddedMaps.inspect(source).external) return false;
+  const hash = stat.size === current.size ? fileHash(source) : null;
+  if (hash && hash === fileHash(a.file)) {
+    a.organized_source = { file: source, stamp: fileStamp(stat) };
+    return false;
+  }
+  const dir = fs.mkdtempSync(path.join(path.dirname(a.file), ".catalogisti-refresh-"));
+  const backup = path.join(dir, path.basename(a.file));
+  const next = path.join(dir, "incoming.tmp");
+  try {
+    fs.copyFileSync(a.file, backup, fs.constants.COPYFILE_EXCL);
+    fs.copyFileSync(source, next, fs.constants.COPYFILE_EXCL);
+    if (fileStamp(fs.statSync(source)) !== fileStamp(stat)) throw new Error("Source model changed while it was being copied.");
+    fs.renameSync(next, a.file);
+  } catch (error) {
+    fs.rmSync(next, { force: true });
+    fs.rmSync(backup, { force: true });
+    fs.rmdirSync(dir);
+    throw error;
+  }
+  (a.versions ??= []).push({ file: backup, triangles: a.triangles, size: a.size, review: { ...a.review },
+    source: a.source, replaced: new Date().toISOString(), note: "Previous file before refreshing copied source" });
+  a.organized_source = { file: source, stamp: fileStamp(stat) };
+  return refreshModel(a, true);
+}
+
 function refreshSources(lib) {
-  const updated = visibleAssets(lib).filter((a) => a.kind === "model" && refreshModel(a)).map((a) => a.id);
+  const updated = [], failed = [];
+  for (const a of visibleAssets(lib).filter((a) => a.kind === "model")) {
+    try {
+      if (refreshModel(a) || refreshCopiedModel(lib, a)) updated.push(a.id);
+    } catch (error) { failed.push({ file: a.file, error: error.message }); }
+  }
+  const reviewFolder = lib.settings?.modly_library;
   const sources = lib.projects.filter((p) => p.enabled !== false &&
+    (!reviewFolder || !under(p.path, reviewFolder)) &&
     ["model", "organized"].includes(p.kind) && fs.statSync(p.path, { throwIfNoEntry: false })?.isDirectory());
   const ids = [];
   for (const source of sources) {
     ids.push(...importFolder(lib, source.path, { project: source.name, refresh: true }).ids);
   }
   if (updated.length) linkRiggedVariants(lib);
-  return { updated, ids, sources: sources.length };
+  return { updated, ids, sources: sources.length, failed };
+}
+
+function modlyModelFile(lib, file) {
+  const root = lib.settings?.modly_library;
+  if (!root || typeof file !== "string" || !path.isAbsolute(file) || !/\.glb$/i.test(file)) {
+    throw new Error("Choose a GLB from the Modly Library folder.");
+  }
+  const resolved = fs.realpathSync(file);
+  if (!under(resolved, root) || !fileStat(resolved)) throw new Error("The model is outside the Modly Library folder.");
+  return resolved;
+}
+
+function knownModlyModels(lib) {
+  const paths = new Set();
+  const approved = new Map();
+  for (const a of lib.assets) {
+    if (a.kind !== "model") continue;
+    for (const file of [a.file, ...(a.locations || []), ...(a.versions || []).map((v) => v.file)].filter(Boolean)) paths.add(fileKey(file));
+    for (const source of a.modly_imports || []) {
+      const key = fileKey(source.file);
+      if (!approved.has(key)) approved.set(key, []);
+      approved.get(key).push(source);
+    }
+  }
+  return ({ file, file_stamp }) => paths.has(fileKey(file)) ||
+    approved.get(fileKey(file))?.some((a) => a.file_stamp === file_stamp);
+}
+
+function listModlyModels(lib) {
+  const root = lib.settings?.modly_library || null;
+  if (!root) return { root, models: [] };
+  if (!fs.existsSync(root)) return { root, missing: true, models: [] };
+  const known = knownModlyModels(lib);
+  const models = [];
+  for (const file of walk(root, new Set([".glb"]))) {
+    const stat = fileStat(file);
+    if (!stat) continue;
+    const model = { file, name: prettyName(file), relative: path.relative(root, file), size: stat.size, mtime: stat.mtime.toISOString(), file_stamp: fileStamp(stat) };
+    if (!known(model)) models.push(model);
+  }
+  models.sort((a, b) => b.mtime.localeCompare(a.mtime) || a.relative.localeCompare(b.relative));
+  return { root, models };
+}
+
+function inspectModlyModel(lib, selected) {
+  const file = modlyModelFile(lib, selected);
+  const m = measureGlb(file);
+  if (!m.triangles) throw new Error("Could not read a complete mesh from this GLB.");
+  return { file, ...fileInfo(file), triangles: m.triangles, images: m.images, textures: m.textures, rigged: m.rigged,
+    category: classifyModel(path.basename(file, ".glb")) };
+}
+
+function approveModlyModel(options) {
+  const lib = load();
+  const model = inspectModlyModel(lib, options.file);
+  if (model.size !== options.size || model.file_stamp !== options.file_stamp) throw new Error("The GLB changed. Preview it again before approving.");
+  if (knownModlyModels(lib)(model)) throw new Error("This model is already in the catalog.");
+  const name = String(options.name || "").trim();
+  const project = String(options.project || "").trim();
+  if (!name || !project) throw new Error("Enter a model name and destination project.");
+  return registerInto(lib, { file: model.file, name, project, category: options.category || model.category,
+    asset_set: options.asset_set, kind: "model", tool: "Modly Library" }, "owner", true, model);
 }
 
 /** Import tiling surface textures (walls, ground…) from a shared texture library catalog.json. */
@@ -749,9 +864,10 @@ function fileIndex(dirs) {
  * The same file somewhere under the library. Files another asset already uses are never taken.
  * With a known size the match must have that size; without one, only a unique exact name counts.
  */
-function findByName(index, p, size, used) {
+function findByName(index, p, size, used, excluded) {
   const name = path.basename(p).toLowerCase();
-  const list = (index?.get(name.replace(/_\d+(\.[^.]+)$/, "$1")) || []).filter((f) => !used?.has(path.resolve(f).toLowerCase()));
+  const list = (index?.get(name.replace(/_\d+(\.[^.]+)$/, "$1")) || []).filter((f) =>
+    !used?.has(fileKey(f)) && !(excluded && under(f, excluded)));
   if (size) {
     const same = list.filter((f) => { try { return fs.statSync(f).size === size; } catch { return false; } });
     return same.length === 1 ? same[0] : null;
@@ -762,14 +878,15 @@ function findByName(index, p, size, used) {
 
 function resolveMoved(lib, p, roots, index, size, used) {
   if (!p || exists(p)) return p;
+  const excluded = MODEL_EXT.has(path.extname(p).toLowerCase()) ? lib.settings?.modly_library : null;
   const mapped = applyPathMap(lib, p);
-  if (mapped && exists(mapped)) return mapped;
+  if (mapped && !(excluded && under(mapped, excluded)) && exists(mapped)) return mapped;
   const segs = path.resolve(p).split(/[\\/]+/).filter(Boolean);
   for (let k = Math.min(segs.length - 1, 6); k >= 1; k--) {
     const tail = segs.slice(-k);
     for (const r of roots) {
       const cand = path.join(r, ...tail);
-      if (!exists(cand)) continue;
+      if ((excluded && under(cand, excluded)) || !exists(cand)) continue;
       if (k >= 2) {
         const from = segs.slice(0, segs.length - k).join(path.sep).replace(/^([A-Za-z]:)(?=[^\\/]|$)/, "$1" + path.sep);
         lib.path_map = (lib.path_map || []).filter((m) => path.resolve(m.from).toLowerCase() !== path.resolve(from).toLowerCase());
@@ -778,7 +895,7 @@ function resolveMoved(lib, p, roots, index, size, used) {
       return cand;
     }
   }
-  return findByName(index, p, size, used) || p;
+  return findByName(index, p, size, used, excluded) || p;
 }
 
 /** Repair every stored path (models, other locations, maps, source images, old versions, source folders). */
@@ -916,7 +1033,7 @@ function textureStamp(file) {
 }
 
 /** Plan filesystem operations for files and exported maps that are not already in place. */
-function planOrganize(lib, { root = libraryRoot(lib), ids, setsOnly = false, skipped = [], modelName, relocateSet = false } = {}) {
+function planOrganize(lib, { root = libraryRoot(lib), ids, setsOnly = false, skipped = [], modelName, relocateSet = false, keepOriginal = false } = {}) {
   const ops = [], taken = new Set(), claimedMoves = new Map(), claimedCopies = new Map();
   const owners = new Map();
   for (const asset of lib.assets) {
@@ -931,7 +1048,7 @@ function planOrganize(lib, { root = libraryRoot(lib), ids, setsOnly = false, ski
     const copyKey = key + "\0" + dir.toLowerCase();
     const prior = claimedMoves.get(key) || claimedCopies.get(copyKey);
     const to = prior || freeName(dir, from, taken, name);
-    const op = prior ? "alias" : copy || !under(from, root) || owners.get(key) > 1 ? "copy" : "move";
+    const op = prior ? "alias" : copy || keepOriginal || !under(from, root) || owners.get(key) > 1 ? "copy" : "move";
     if (op === "move") claimedMoves.set(key, to);
     if (op === "copy") claimedCopies.set(copyKey, to);
     ops.push({ id, from, to, op });
@@ -1006,16 +1123,16 @@ function reverseFileOps(ops) {
   }
 }
 
-function organizeLibrary(lib, { root = libraryRoot(lib), ids, setsOnly, modelName, priorSets } = {}) {
+function organizeLibrary(lib, { root = libraryRoot(lib), ids, setsOnly, modelName, priorSets, keepOriginal } = {}) {
   const skipped = [];
-  const ops = planOrganize(lib, { root, ids, setsOnly, skipped, modelName, relocateSet: !!priorSets });
+  const ops = planOrganize(lib, { root, ids, setsOnly, skipped, modelName, relocateSet: !!priorSets, keepOriginal });
   if (priorSets && skipped.length) throw new Error(skipped.map((item) => path.basename(item.file) + ": " + item.reason).join("\n"));
   if (!ops.length) return { moved: 0, copied: 0, exported: 0, skipped, root };
   const snapshot = {};
   const affected = new Set([...ops.map((o) => o.id), ...Object.keys(priorSets || {})]);
   for (const a of lib.assets.filter((a) => affected.has(a.id))) {
     snapshot[a.id] = JSON.parse(JSON.stringify({ file: a.file, maps: a.maps, source: a.source, locations: a.locations ?? null,
-      versions: a.versions, texture_files: a.texture_files, texture_source: a.texture_source }));
+      versions: a.versions, texture_files: a.texture_files, texture_source: a.texture_source, organized_source: a.organized_source }));
     if (priorSets) snapshot[a.id].asset_set = priorSets[a.id];
   }
   const projectsBefore = JSON.parse(JSON.stringify(lib.projects));
@@ -1057,7 +1174,10 @@ function organizeLibrary(lib, { root = libraryRoot(lib), ids, setsOnly, modelNam
     if (a.file === o.from) {
       a.file = o.to;
       Object.assign(a, fileInfo(o.to));
-      if (a.kind === "model" && o.op === "copy") a.locations = [...new Set([...(a.locations || []), o.from])].filter((f) => !samePath(f, o.to));
+      if (a.kind === "model" && o.op === "copy") {
+        a.locations = [...new Set([...(a.locations || []), o.from])].filter((f) => !samePath(f, o.to));
+        if (!keepOriginal && !a.organized_source) a.organized_source = { file: o.from, stamp: fileStamp(fs.statSync(o.from)) };
+      }
       if (o.op === "move") for (const v of a.versions || []) if (v.file === o.from) v.file = o.to;
     }
     if (a.maps) for (const k of Object.keys(a.maps)) if (a.maps[k] === o.from) a.maps[k] = o.to;
@@ -1098,6 +1218,8 @@ function undoOrganize(lib) {
     if (snap.versions) a.versions = snap.versions;
     a.texture_files = snap.texture_files;
     a.texture_source = snap.texture_source;
+    if (Object.hasOwn(snap, "organized_source")) a.organized_source = snap.organized_source;
+    else if (a.organized_source?.file === snap.file) delete a.organized_source;
     try { Object.assign(a, fileInfo(a.file)); } catch { /* missing */ }
   }
   lib.projects = log.projects;
@@ -1166,6 +1288,7 @@ function addAsset(lib, opts, by = "agent") {
   if (dup) {
     const same = dup.matches.find((m) => {
       const other = findAsset(lib, m.id);
+      if (opts.sameProjectOnly && other.project !== asset.project) return false;
       return m.identical && ((!assetSet(asset) && !assetSet(other)) ||
         (asset.project === other.project && assetSet(asset).toLowerCase() === assetSet(other).toLowerCase()));
     });
@@ -1183,14 +1306,25 @@ function addAsset(lib, opts, by = "agent") {
 
 /** Register a file and give generated models and set members a permanent catalog path. */
 function registerAsset(opts, by = "agent", generated = false) {
-  const lib = load();
-  const asset = addAsset(lib, opts, by);
+  return registerInto(load(), opts, by, generated);
+}
+
+function registerInto(lib, opts, by, generated, intake) {
+  const added = addAsset(lib, { ...opts, sameProjectOnly: !!intake }, by);
+  const asset = findAsset(lib, added.id);
   const previous = lib.organize_log;
   let log;
   try {
-    if (!asset.merged_into_existing && (asset.kind === "model" || assetSet(asset))) {
-      organizeLibrary(lib, { ids: [asset.id], modelName: generated ? slugify(asset.name) + ".glb" : undefined });
+    if (!added.merged_into_existing && (asset.kind === "model" || assetSet(asset))) {
+      const result = organizeLibrary(lib, { ids: [asset.id], modelName: generated ? slugify(asset.name) + ".glb" : undefined, keepOriginal: !!intake });
       if (lib.organize_log !== previous) log = lib.organize_log;
+      if (intake && result.skipped.length) throw new Error(result.skipped[0].reason);
+    }
+    if (intake) {
+      const { file, file_stamp } = intake;
+      (asset.modly_imports ??= []).push({ file, file_stamp });
+      if (asset.locations) asset.locations = asset.locations.filter((location) => !samePath(location, file));
+      setReview(lib, asset.id, { decision: "approved" }, by);
     }
     if (previous) lib.organize_log = previous;
     else delete lib.organize_log;
@@ -1210,6 +1344,8 @@ function replaceFile(lib, id, file, note, by = "app") {
   a.versions = a.versions || [];
   a.versions.push({ file: a.file, triangles: a.triangles, size: a.size, replaced: new Date().toISOString(), review: a.review, source: a.source, note: note || "" });
   a.file = file;
+  a.organized_source = null;
+  delete a.sha256;
   delete a.texture_files;
   delete a.texture_source;
   Object.assign(a, fileInfo(file));
@@ -1272,6 +1408,12 @@ function setReview(lib, id, { decision, flags, notes, append_note } = {}, by = "
   r.updated = new Date().toISOString(); r.by = by;
   a.review = r; a.updated = r.updated;
   return a;
+}
+
+function approveAssets(lib, ids, by = "owner") {
+  if (!Array.isArray(ids) || !ids.length) throw new Error("Select at least one asset.");
+  const assets = [...new Set(ids)].map((id) => findAsset(lib, id));
+  return assets.map((a) => setReview(lib, a.id, { decision: "approved" }, by));
 }
 
 function updateAsset(lib, id, fields) {
@@ -1704,6 +1846,6 @@ module.exports = {
   slugify, normTag, autoTags, classifyModel, classifyTexture, measureGlb, splitMap,
   importFolder, importTextureLibrary, addAsset, replaceFile, setCategory, editTags, setReview, updateAsset,
   assetSet, listAssetSets, registerAsset, assignAssetSet, refreshModel, refreshSources, refreshRiggedVariants,
-  deleteAssets, previewDeleteAssets,
+  deleteAssets, previewDeleteAssets, listModlyModels, inspectModlyModel, approveModlyModel, approveAssets,
   libraryRoot, planOrganize, organizeLibrary, undoOrganize, imageSize, imageFileSize, rewriteGlbImages, relinkMoved, locateSource, resolveMoved, missingCount, listSources, setSourceEnabled, isVisible, visibleAssets, removeSource, clearLibrary, classifyModels, normalizeCategories, findDuplicates, resolveDuplicate, identicalFiles, editCategories, deleteAsset, ownedFiles, groupMembers, linkAssets, unlinkAsset, autoGroup, referencesFor, restoreVersion, findAsset, search, summary, needsFix, tagCounts, createRequest, updateRequest, completeRequest,
 };

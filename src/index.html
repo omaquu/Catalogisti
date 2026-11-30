@@ -48,9 +48,9 @@
   </aside>
 
   <main class="main">
-    <header class="toolbar">
+    <header id="catalog-toolbar" class="toolbar">
       <div class="crumbs"><h1 id="crumb">All assets</h1><span id="count" class="pill"></span></div>
-      <input id="query" type="search" placeholder="Search names, tags, notes…  (#tag works too)" aria-label="Search">
+      <input id="query" type="search" placeholder="Search names, notes · #tag · file:name" aria-label="Search">
       <select id="tris-filter" aria-label="Triangle count" title="Filter models by triangle count">
         <option value="">Any triangles</option>
         <option value="lt1k">Under 1,000</option>
@@ -74,15 +74,50 @@
       <button id="select-results" type="button" hidden>Select search results</button>
       <button id="series-assign" class="primary" type="button" hidden>Assign to series…</button>
       <button id="delete-selected" class="danger" type="button" hidden>Delete selected…</button>
+      <button id="approve-selected" class="primary" type="button" hidden>Approve selected</button>
       <span id="selection-count" class="hint" role="status" hidden></span>
     </div>
     <p id="message" class="message" role="status" aria-live="polite"></p>
     <div id="grid-wrap" class="grid-wrap"><div id="grid" class="grid"></div></div>
     <section id="requests-view" class="requests" hidden></section>
+    <section id="modly-library-view" class="modly-library" hidden aria-label="Modly Library">
+      <div class="modly-library-head">
+        <h1>Modly Library</h1>
+        <div class="actions">
+          <button id="modly-library-choose" type="button">Choose folder…</button>
+          <button id="modly-library-refresh" type="button" disabled>Refresh folder</button>
+        </div>
+        <p id="modly-library-folder" class="hint" hidden></p>
+        <input id="modly-library-query" type="search" placeholder="Search files" aria-label="Search Modly models" hidden>
+        <p id="modly-library-status" class="hint" role="status"></p>
+      </div>
+      <div id="modly-library-models" class="modly-library-models"></div>
+    </section>
   </main>
 
   <aside id="inspector" class="inspector" aria-label="Asset details">
     <div id="insp-empty" class="insp-empty">Select an asset to see its 3D view, tags and quality review.</div>
+    <section id="modly-library-inspector" hidden>
+      <p id="modly-library-empty" class="insp-empty">Select a GLB to preview and review it.</p>
+      <div id="modly-library-details" hidden>
+        <div id="modly-library-preview" class="preview"></div>
+        <p id="modly-library-stats" class="hint"></p>
+        <form id="modly-library-approval">
+          <label for="modly-library-name">Model name</label>
+          <input id="modly-library-name" type="text" maxlength="100" required>
+          <label for="modly-library-project">Destination project</label>
+          <input id="modly-library-project" type="text" maxlength="100" list="modly-library-projects" required>
+          <datalist id="modly-library-projects"></datalist>
+          <label for="modly-library-series">Asset series <span class="hint">(optional)</span></label>
+          <input id="modly-library-series" type="text" maxlength="100" list="modly-library-series-list">
+          <datalist id="modly-library-series-list"></datalist>
+          <label for="modly-library-category">Category</label>
+          <select id="modly-library-category"></select>
+          <button id="modly-library-approve" class="primary" type="submit" disabled>Approve and add to Catalogisti</button>
+          <p id="modly-library-review-status" class="hint" role="status"></p>
+        </form>
+      </div>
+    </section>
     <div id="insp" hidden>
       <div class="insp-head">
         <span id="insp-kind" class="kind-badge"></span>

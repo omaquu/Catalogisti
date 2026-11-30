@@ -16,8 +16,11 @@
   let modlyContext = null;
   let thumbPriority = null;
   let selectingAssets = false;
+  let ctrlSelection = false;
+  let approvingAssets = false;
   let assigningSeries = false;
   const assetSelection = new Set();
+  const modlyLibrary = { root: null, models: [], selected: null, details: null, limit: 150, ticket: 0, busy: false };
 
   function el(tag, props = {}, ...children) {
     const n = document.createElement(tag);
@@ -86,13 +89,17 @@
 
   // ── Filtering ──
   function queryParts() {
-    const words = [], tags = [];
-    for (const w of $("query").value.toLowerCase().split(/\s+/).filter(Boolean)) (w.startsWith("#") ? tags : words).push(w.replace(/^#+/, ""));
-    return { words, tags };
+    const words = [], tags = [], files = [];
+    for (const w of $("query").value.toLowerCase().split(/\s+/).filter(Boolean)) {
+      if (w.startsWith("#") && w.length > 1) tags.push(w.slice(1));
+      else if (w.startsWith("file:") && w.length > 5) files.push(w.slice(5));
+      else words.push(w);
+    }
+    return { words, tags, files };
   }
 
   function results() {
-    const { words, tags } = queryParts();
+    const { words, tags, files } = queryParts();
     let list = lib.assets.filter((a) => {
       if (state.view === "models" && (a.kind !== "model" || !ready(a))) return false;
       if (state.view === "textures" && (a.kind !== "texture" || !ready(a))) return false;
@@ -110,8 +117,9 @@
       if (state.source && !inSource(a)) return false;
       if (state.tag && !(a.tags || []).includes(state.tag)) return false;
       if (tags.length && !tags.every((t) => (a.tags || []).some((x) => x.startsWith(t)))) return false;
+      if (files.length && !files.every((part) => [a.file, a.id, a.folder, ...(a.locations || [])].some((file) => file?.toLowerCase().includes(part)))) return false;
       if (words.length) {
-        const hay = [a.name, a.id, ...cats(a), a.project, a.folder, a.asset_set, ...(a.tags || []), a.review?.notes, a.file].join(" ").toLowerCase();
+        const hay = [a.name, ...cats(a), a.project, a.asset_set, a.review?.notes].join(" ").toLowerCase();
         if (!words.every((w) => hay.includes(w))) return false;
       }
       return true;
@@ -164,6 +172,7 @@
   }
 
   function setFilter(patch) {
+    if (state.view === "modly-library" && patch.view !== "modly-library") clearModlyPreview();
     Object.assign(state, { view: "all", kind: "", category: "", project: "", assetSet: "", tag: "", source: "", sourcePath: null }, patch, { limit: PAGE });
     renderAll();
   }
@@ -188,10 +197,14 @@
       ["needs_fix", "Needs fixing", A.filter(needsFix).length, "#e4b663"],
       ["remove", "Marked for removal", A.filter((a) => decision(a) === "remove").length, "#f0786a"],
       ["requests", "Generation requests", openReq, "#f472b6"],
+      ["modly-library", "Modly Library", modlyLibrary.root ? modlyLibrary.models.length : undefined, "#a78bfa"],
     ];
     const nothingElse = !state.kind && !state.category && !state.project && !state.assetSet && !state.tag && !state.source;
     $("views").replaceChildren(...views.map(([v, label, n, color]) =>
-      navItem(label, n, state.view === v && nothingElse, () => setFilter({ view: v }), { color })));
+      navItem(label, n, state.view === v && nothingElse, () => {
+        setFilter({ view: v });
+        if (v === "modly-library") refreshModlyLibrary();
+      }, { color })));
 
     const catItems = [];
     for (const [kind, label, list, color] of [["model", "Models", info.categories.model, "#38bdf8"], ["texture", "Textures", info.categories.texture, "#a78bfa"]]) {
@@ -438,7 +451,22 @@
     const node = el("button", { class: "card", type: "button", "aria-selected": String(!selectingAssets && a.id === state.selected),
       "aria-pressed": selectingAssets ? String(assetSelection.has(a.id)) : undefined, dataset: { id: a.id },
       onclick: (event) => {
-        if (!selectingAssets) return select(a.id);
+        const modifier = event.ctrlKey || event.metaKey;
+        if (!selectingAssets && modifier) {
+          if (state.selected !== a.id && results().some((x) => x.id === state.selected)) assetSelection.add(state.selected);
+          assetSelection.add(a.id);
+          selectingAssets = ctrlSelection = true;
+          renderGrid();
+          return;
+        }
+        if (!selectingAssets || (ctrlSelection && !modifier)) {
+          if (ctrlSelection) {
+            selectingAssets = ctrlSelection = false;
+            assetSelection.clear();
+            renderGrid();
+          }
+          return select(a.id);
+        }
         if (assetSelection.has(a.id)) assetSelection.delete(a.id);
         else assetSelection.add(a.id);
         event.currentTarget.setAttribute("aria-pressed", String(assetSelection.has(a.id)));
@@ -454,9 +482,13 @@
 
   function renderGrid() {
     const showRequests = state.view === "requests";
-    $("grid-wrap").hidden = showRequests;
+    const showModly = state.view === "modly-library";
+    $("catalog-toolbar").hidden = showModly;
+    $("modly-library-view").hidden = !showModly;
+    $("grid-wrap").hidden = showRequests || showModly;
     $("requests-view").hidden = !showRequests;
     renderSelectionBar();
+    if (showModly) { renderModlyLibrary(); return; }
     if (showRequests) { renderRequests(); $("count").textContent = ""; return; }
     const list = results();
     $("count").textContent = fmt.format(list.length);
@@ -470,7 +502,7 @@
   }
 
   function renderSelectionBar() {
-    $("selection-bar").hidden = state.view === "requests";
+    $("selection-bar").hidden = ["requests", "modly-library"].includes(state.view);
     $("select-assets").setAttribute("aria-pressed", String(selectingAssets));
     $("select-assets").textContent = selectingAssets ? "Done selecting" : "Select assets";
     $("select-results").hidden = !selectingAssets;
@@ -478,8 +510,129 @@
     $("series-assign").disabled = !assetSelection.size;
     $("delete-selected").hidden = !selectingAssets;
     $("delete-selected").disabled = !assetSelection.size;
+    $("approve-selected").hidden = !selectingAssets;
+    $("approve-selected").disabled = !assetSelection.size || approvingAssets;
     $("selection-count").hidden = !selectingAssets;
     $("selection-count").textContent = fmt.format(assetSelection.size) + " selected";
+  }
+
+  function renderModlyLibrary() {
+    const { root, models, selected, missing, busy } = modlyLibrary;
+    $("modly-library-folder").hidden = !root;
+    $("modly-library-folder").textContent = root || "";
+    $("modly-library-query").hidden = !root;
+    $("modly-library-choose").disabled = busy;
+    $("modly-library-refresh").disabled = !root || busy;
+    const query = $("modly-library-query").value.trim().toLowerCase();
+    const filtered = query ? models.filter((model) => model.relative.toLowerCase().includes(query)) : models;
+    const rows = filtered.slice(0, modlyLibrary.limit).map((model) => el("button", {
+      type: "button", class: "modly-library-row", "aria-pressed": String(selected?.file === model.file), disabled: busy,
+      onclick: () => previewModlyModel(model),
+    }, el("span", {}, base(model.file)), el("span", { class: "hint" }, bytes(model.size)), el("small", { class: "hint" }, model.relative)));
+    if (filtered.length > rows.length) rows.push(el("button", { type: "button",
+      onclick: () => { modlyLibrary.limit += 150; renderModlyLibrary(); } }, "Show more models"));
+    $("modly-library-models").replaceChildren(...rows);
+    $("modly-library-status").textContent = busy ? "Reading model folder…" : missing ? "The folder is unavailable." : !root
+      ? "Choose a Modly output folder to review its GLB files."
+      : filtered.length ? fmt.format(filtered.length) + " models to review" : "No matching models to review.";
+  }
+
+  async function refreshModlyLibrary(choose = false) {
+    if (modlyLibrary.busy) return;
+    modlyLibrary.busy = true;
+    renderModlyLibrary();
+    let errorMessage = "";
+    try {
+      const result = await (choose ? api.chooseModlyLibrary() : api.listModlyLibrary());
+      if (result) {
+        const selected = modlyLibrary.selected;
+        if (choose || (selected && !result.models.some((a) => a.file === selected.file && a.file_stamp === selected.file_stamp))) {
+          clearModlyPreview();
+        }
+        Object.assign(modlyLibrary, { ...result, missing: !!result.missing, limit: 150 });
+        if (choose) $("modly-library-query").value = "";
+      }
+    } catch (error) { errorMessage = error.message; }
+    finally {
+      modlyLibrary.busy = false;
+      renderModlyLibrary();
+      renderSidebar();
+      if (errorMessage) $("modly-library-status").textContent = errorMessage;
+    }
+  }
+
+  function clearModlyPreview() {
+    modlyLibrary.ticket++;
+    modlyLibrary.selected = modlyLibrary.details = null;
+    $("modly-library-preview").replaceChildren();
+    $("modly-library-empty").hidden = false;
+    $("modly-library-details").hidden = true;
+  }
+
+  function renderModlyDestinations(defaultProject = false) {
+    const projects = [...new Set(lib.assets.map((a) => a.project).filter(Boolean))].sort();
+    $("modly-library-projects").replaceChildren(...projects.map((value) => el("option", { value })));
+    const project = $("modly-library-project");
+    if (defaultProject && !project.value) project.value = (projects.includes("Mindflower") ? "Mindflower" : projects[0]) || "Unsorted";
+    $("modly-library-series-list").replaceChildren(...setChoices(project.value.trim()));
+  }
+
+  async function previewModlyModel(model) {
+    const ticket = ++modlyLibrary.ticket;
+    modlyLibrary.selected = model;
+    modlyLibrary.details = null;
+    $("modly-library-empty").hidden = true;
+    $("modly-library-details").hidden = false;
+    $("modly-library-approve").disabled = true;
+    $("modly-library-name").value = model.name;
+    $("modly-library-review-status").textContent = "";
+    $("modly-library-stats").textContent = "Reading GLB…";
+    $("modly-library-preview").replaceChildren();
+    $("modly-library-category").replaceChildren(...info.categories.model.map((category) => el("option", { value: category }, category)));
+    renderModlyDestinations(true);
+    renderModlyLibrary();
+    try {
+      const item = await api.inspectModlyLibraryModel(model.file);
+      if (ticket !== modlyLibrary.ticket) return;
+      modlyLibrary.details = item;
+      $("modly-library-preview").replaceChildren(modelViewer(toUrl(item.file) + "?v=" + encodeURIComponent(item.file_stamp), { alt: model.name }));
+      $("modly-library-category").value = item.category;
+      const sizes = [...new Set(item.textures.filter((t) => t.width && t.height).map((t) => t.width + "×" + t.height))];
+      $("modly-library-stats").textContent = [fmt.format(item.triangles) + " triangles",
+        item.images ? item.images + " textures" + (sizes.length ? " · " + sizes.join(", ") : "") : "No textures",
+        item.rigged ? "Rigged" : ""].filter(Boolean).join(" · ");
+      $("modly-library-approve").disabled = false;
+    } catch (error) {
+      if (ticket !== modlyLibrary.ticket) return;
+      $("modly-library-preview").replaceChildren();
+      $("modly-library-stats").textContent = error.message;
+    }
+  }
+
+  async function approveModlyModel(event) {
+    event.preventDefault();
+    const item = modlyLibrary.details;
+    if (!item || modlyLibrary.busy) return;
+    const options = { file: item.file, size: item.size, file_stamp: item.file_stamp, name: $("modly-library-name").value,
+      project: $("modly-library-project").value, asset_set: $("modly-library-series").value,
+      category: $("modly-library-category").value };
+    const approve = $("modly-library-approve");
+    const status = $("modly-library-review-status");
+    approve.disabled = modlyLibrary.busy = true;
+    renderModlyLibrary();
+    try {
+      const asset = await api.approveModlyLibraryModel(options);
+      modlyLibrary.models = modlyLibrary.models.filter((a) => a.file !== modlyLibrary.selected?.file && a.file !== item.file);
+      clearModlyPreview();
+      await reload();
+      say("Approved and added " + asset.name + " to " + asset.project + ".");
+    } catch (error) {
+      status.textContent = error.message;
+      approve.disabled = !modlyLibrary.details;
+    } finally {
+      modlyLibrary.busy = false;
+      renderModlyLibrary();
+    }
   }
 
   function openSeries() {
@@ -574,7 +727,7 @@
           state.selected = null;
           state.media = null;
         }
-        if (!assetSelection.size) selectingAssets = false;
+        if (!assetSelection.size) selectingAssets = ctrlSelection = false;
         dlg.close();
         await reload();
         if (!state.selected) {
@@ -605,7 +758,8 @@
     const items = reqs.map((r) => el("div", { class: "req" },
       el("h3", {}, (r.kind === "model" ? "Model" : "Texture") + (r.name ? ": " + r.name : "") + (r.replaces ? " (replaces " + r.replaces + ")" : "")),
       el("span", { class: "status " + r.status }, r.status.replace("_", " ")),
-      el("p", {}, r.prompt + (r.max_triangles ? "\nBudget: " + fmt.format(r.max_triangles) + " triangles" : "") + (r.note ? "\nNote: " + r.note : "")),
+      promptDisclosure(r.prompt),
+      r.max_triangles || r.note ? el("p", {}, [r.max_triangles ? fmt.format(r.max_triangles) + " triangles" : "", r.note].filter(Boolean).join(" · ")) : null,
       el("div", { class: "actions" },
         r.result_asset ? el("button", { type: "button", onclick: () => { setFilter({}); select(r.result_asset); } }, "Open result") : null,
         r.status === "open" || r.status === "in_progress"
@@ -626,6 +780,12 @@
   }
 
   function renderInspector(resetPreview) {
+    const showModly = state.view === "modly-library";
+    $("modly-library-inspector").hidden = !showModly;
+    if (showModly) {
+      $("insp-empty").hidden = $("insp").hidden = true;
+      return;
+    }
     const a = selectedAsset();
     $("insp-empty").hidden = !!a;
     $("insp").hidden = !a;
@@ -635,7 +795,10 @@
     $("act-clean").hidden = !(a.kind === "model" && /\.glb$/i.test(a.file));
     $("act-regenerate-modly").hidden = $("act-refresh-thumbnail").hidden = a.kind !== "model";
     $("act-delete").textContent = a.group ? "Delete this variant…" : "Delete asset…";
-    if (document.activeElement !== $("insp-name")) $("insp-name").value = a.name;
+    if (document.activeElement !== $("insp-name")) {
+      $("insp-name").value = a.name;
+      $("insp-name").dataset.id = a.id;
+    }
     if (document.activeElement !== $("insp-set")) $("insp-set").value = a.asset_set || "";
     $("set-names").replaceChildren(...setChoices(a.project));
     renderCategories(a);
@@ -946,6 +1109,14 @@
     dlg.onclose = () => { disposeSphere(stage); stage.replaceChildren(); };
   }
 
+  function promptDisclosure(prompt) {
+    if (!prompt) return null;
+    return el("details", { class: "prompt-disclosure" },
+      el("summary", { title: "Show or hide full prompt" }, el("span", { class: "prompt-first-line" }, prompt.replace(/\s+/g, " ").trim()),
+        el("span", { class: "prompt-more", "aria-label": "Full prompt" }, "…")),
+      el("p", {}, prompt));
+  }
+
   function renderMeta(a) {
     const rows = [];
     const add = (k, v, cls) => { if (v !== undefined && v !== null && v !== "") rows.push(el("dt", {}, k), el("dd", { class: cls || "" }, v)); };
@@ -964,12 +1135,13 @@
       if (a.pixel_size) add("Pixels", a.pixel_size.join(" × "));
     }
     add("Project", a.project + (a.folder && a.folder !== "." ? " / " + a.folder : ""));
-    add("File", el("a", { href: "#", onclick: (e) => { e.preventDefault(); api.showInFolder(a.file); } }, a.file));
-    if (a.locations?.length) add("Also at", el("span", {}, ...a.locations.map((f) =>
-      el("a", { href: "#", style: "display:block", onclick: (e) => { e.preventDefault(); api.showInFolder(f); } }, f))));
+    add("File", el("details", { class: "file-details" }, el("summary", {}, "Show paths"),
+      [a.file, ...(a.locations || [])].map((file) => el("a", {
+        href: "#", onclick: (e) => { e.preventDefault(); api.showInFolder(file); },
+      }, file))));
     add("File size", a.size ? bytes(a.size) : "");
     if (a.source?.image) add("Source image", el("a", { href: "#", onclick: (e) => { e.preventDefault(); api.openFile(a.source.image); } }, a.source.image.split(/[\\/]/).pop()));
-    if (a.source?.prompt) add("Prompt", a.source.prompt);
+    if (a.source?.prompt) add("Prompt", promptDisclosure(a.source.prompt));
     if (a.source?.tool) add("Made with", a.source.tool);
     add("Added", String(a.created).slice(0, 10) + (a.added_by ? " by " + a.added_by : ""));
     if (a.review?.updated) add("Reviewed", String(a.review.updated).slice(0, 16).replace("T", " ") + (a.review.by ? " by " + a.review.by : ""));
@@ -1177,6 +1349,11 @@
   }
 
   function wire() {
+    $("modly-library-choose").addEventListener("click", () => refreshModlyLibrary(true));
+    $("modly-library-refresh").addEventListener("click", () => refreshModlyLibrary());
+    $("modly-library-query").addEventListener("input", () => { modlyLibrary.limit = 150; renderModlyLibrary(); });
+    $("modly-library-project").addEventListener("input", () => renderModlyDestinations());
+    $("modly-library-approval").addEventListener("submit", approveModlyModel);
     $("btn-import").addEventListener("click", () => {
       const m = $("import-menu"); m.hidden = !m.hidden; $("btn-import").setAttribute("aria-expanded", String(!m.hidden));
     });
@@ -1216,7 +1393,8 @@
         await reload();
         renderInspector(true);
         say(result.sources ? "Scanned " + result.sources + " folders · " + result.ids.length + " new models · " +
-          result.updated.length + " updated models" : "No imported model folders. Add a folder with + Import.");
+          result.updated.length + " updated models" + (result.failed.length ? " · " + result.failed.length + " failed: " + result.failed[0].error : "")
+          : result.updated.length ? result.updated.length + " updated models" : "No imported model folders. Add a folder with + Import.");
       } catch { /* call already reports the error */ }
       finally { $("btn-refresh").disabled = false; }
     });
@@ -1252,6 +1430,7 @@
     $("query").addEventListener("input", () => { state.limit = PAGE; renderGrid(); });
     $("select-assets").addEventListener("click", () => {
       selectingAssets = !selectingAssets;
+      ctrlSelection = false;
       if (!selectingAssets) assetSelection.clear();
       renderGrid();
     });
@@ -1261,6 +1440,21 @@
     });
     $("series-assign").addEventListener("click", openSeries);
     $("delete-selected").addEventListener("click", deleteSelected);
+    $("approve-selected").addEventListener("click", async () => {
+      if (!assetSelection.size || approvingAssets) return;
+      const ids = [...assetSelection];
+      approvingAssets = true;
+      renderSelectionBar();
+      try {
+        await flushReview();
+        const count = await call(api.approveAssets, ids);
+        assetSelection.clear();
+        selectingAssets = ctrlSelection = false;
+        await reload();
+        say("Approved " + count + (count === 1 ? " asset." : " assets."));
+      } catch { /* call reports the failure */ }
+      finally { approvingAssets = false; renderSelectionBar(); }
+    });
     $("series-cancel").addEventListener("click", () => $("dlg-series").close());
     $("dlg-series").addEventListener("cancel", (event) => { if (assigningSeries) event.preventDefault(); });
     $("series-form").addEventListener("submit", async (event) => {
@@ -1274,7 +1468,7 @@
       try {
         const result = await api.assignAssetSet([...assetSelection], name);
         $("dlg-series").close();
-        selectingAssets = false;
+        selectingAssets = ctrlSelection = false;
         assetSelection.clear();
         await reload();
         $("query").value = "";
@@ -1297,10 +1491,24 @@
     });
     try { const z = localStorage.getItem("catalogisti.zoom"); if (z) { $("zoom").value = z; document.documentElement.style.setProperty("--card", z + "px"); } } catch { /* optional */ }
 
-    $("insp-name").addEventListener("change", async () => {
-      const a = selectedAsset(); if (!a || !$("insp-name").value.trim()) return;
-      Object.assign(a, await call(api.updateAsset, a.id, { name: $("insp-name").value }));
-      renderGrid();
+    $("insp-name").addEventListener("keydown", (event) => {
+      if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
+    });
+    $("insp-name").addEventListener("change", async (event) => {
+      const input = event.currentTarget;
+      const a = lib.assets.find((asset) => asset.id === input.dataset.id);
+      if (!a) return;
+      const name = input.value.trim();
+      if (!name || name === a.name) { input.value = a.name; return; }
+      try {
+        const updated = await call(api.updateAsset, a.id, { name });
+        const current = lib.assets.find((asset) => asset.id === updated.id);
+        if (current) Object.assign(current, updated);
+        renderGrid();
+        renderInspector(state.selected === updated.id);
+      } catch {
+        if (input.dataset.id === a.id) input.value = a.name;
+      }
     });
     $("insp-set").addEventListener("change", async () => {
       const a = selectedAsset();
@@ -1368,8 +1576,8 @@
     });
     document.addEventListener("keydown", (e) => {
       if (e.defaultPrevented || document.querySelector("dialog[open]") || e.target.closest("input, textarea, select, [contenteditable=true]")) return;
-      if (e.key === "/") { e.preventDefault(); $("query").focus(); }
-      if (e.key === "Delete" && state.view !== "requests") {
+      if (e.key === "/") { e.preventDefault(); $(state.view === "modly-library" ? "modly-library-query" : "query").focus(); }
+      if (e.key === "Delete" && !["requests", "modly-library"].includes(state.view)) {
         if (selectingAssets) deleteSelected();
         else if (state.selected) $("act-delete").click();
       }

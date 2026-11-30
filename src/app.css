@@ -67,6 +67,18 @@ button.tiny { font-size: 10px; letter-spacing: 0; text-transform: none; padding:
 .message { margin: 0; padding: 6px 14px; color: var(--muted); min-height: 0; }
 .message:empty { display: none; }
 .grid-wrap { flex: 1; overflow: auto; padding: 12px 14px 30px; }
+.modly-library { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.modly-library-head { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.modly-library-head h1 { font-size: 16px; margin: 0 0 8px; }
+#modly-library-folder { overflow-wrap: anywhere; }
+#modly-library-query { width: min(100%, 380px); }
+.modly-library-models { overflow: auto; padding: 12px 14px 30px; display: grid; gap: 6px; align-content: start; }
+.modly-library-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 12px; text-align: left; }
+.modly-library-row[aria-pressed="true"] { border-color: var(--accent); background: #26344f; }
+.modly-library-row > span:first-child, .modly-library-row > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modly-library-row > small { grid-column: 1 / -1; }
+#modly-library-approval { display: grid; gap: 6px; }
+#modly-library-approve { margin-top: 6px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--card), 1fr)); gap: 12px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer; display: flex; flex-direction: column; text-align: left; padding: 0; }
 .card:hover { border-color: #4a5160; }
@@ -111,6 +123,15 @@ button.tiny { font-size: 10px; letter-spacing: 0; text-transform: none; padding:
 .meta { display: grid; grid-template-columns: 90px 1fr; gap: 3px 10px; margin: 12px 0; font-size: 12px; }
 .meta dt { color: var(--muted); } .meta dd { margin: 0; overflow-wrap: anywhere; }
 .meta .over { color: var(--warn); }
+.prompt-disclosure { min-width: 0; }
+.prompt-disclosure summary { cursor: pointer; display: flex; gap: 6px; list-style: none; }
+.prompt-disclosure summary::-webkit-details-marker { display: none; }
+.prompt-first-line { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.prompt-more { color: var(--accent); flex: none; padding: 0 4px; }
+.prompt-disclosure p { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.req .prompt-disclosure { grid-column: 1 / -1; }
+.file-details summary { cursor: pointer; }
+.file-details a { display: block; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .review { margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: #17191d; display: flex; flex-direction: column; gap: 8px; }
 .review h3 { margin: 0; font-size: 13px; }

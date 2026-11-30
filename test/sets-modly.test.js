@@ -185,6 +185,12 @@ async function test() {
     assert.equal(model.review.decision, "approved");
     assert.equal(model.triangles, 21000);
     assert.equal(model.thumbnail, null);
+    const activeStat = fs.statSync(model.file);
+    const replacementFile = fixture(watched, "replacement.glb", 22000);
+    fs.utimesSync(replacementFile, activeStat.atime, activeStat.mtime);
+    fs.renameSync(replacementFile, model.file);
+    assert.deepEqual(store.refreshSources(fresh).updated, [watchedId]);
+    assert.equal(model.triangles, 22000, "a same-size atomic replacement invalidates the model and thumbnail");
     const token = model.preview_token;
     assert.equal(store.refreshModel(model, true), true);
     assert.notEqual(model.preview_token, token);
@@ -202,6 +208,63 @@ async function test() {
     delete base.rigged;
     assert.equal(store.refreshRiggedVariants(models), true);
     assert.equal(rigged.group, undefined);
+    base.review.notes = "Keep the review note";
+    assert.throws(() => store.approveAssets(models, [base.id, "missing"]), /No asset/);
+    assert.equal(base.review.decision, "unreviewed");
+    assert.equal(store.approveAssets(models, [base.id, rigged.id, base.id]).length, 2);
+    assert.equal(base.review.notes, "Keep the review note");
+    assert.equal(base.review.decision, "approved");
+    assert.equal(rigged.review.decision, "approved");
+    assert.equal(outsider.review.decision, "unreviewed");
+
+    const sync = store.emptyLibrary();
+    const input = fixture(workspace, "old_stem.glb", 3300);
+    const asset = store.addAsset(sync, { file: input, name: "Old name", project: "Sync" });
+    sync.settings = { library_root: root };
+    store.organizeLibrary(sync);
+    const canonical = asset.file;
+    assert.equal(asset.organized_source.file, input);
+    fixture(workspace, "old_stem.glb", 7400);
+    const resultSync = store.refreshSources(sync);
+    assert.deepEqual(resultSync.updated, [asset.id]);
+    assert.equal(asset.file, canonical);
+    assert.equal(asset.triangles, 7400);
+    assert.equal(store.measureGlb(asset.versions.at(-1).file).triangles, 3300);
+    store.updateAsset(sync, asset.id, { name: "New name" });
+    assert.equal(store.findAsset(sync, asset.id).name, "New name");
+
+    // The review folder is browse-only until the owner approves a specific GLB.
+    const reviewRoot = path.join(dir, "review-root");
+    const queue = path.join(reviewRoot, "Modly Workflows");
+    fs.mkdirSync(queue, { recursive: true });
+    const poster = fixture(queue, "poster.glb", 1000);
+    const keepWaiting = fixture(queue, "wait.glb", 1500);
+    store.setDataDir(path.join(dir, "review-data"));
+    const intake = store.emptyLibrary();
+    intake.settings = { library_root: reviewRoot, modly_library: queue };
+    intake.projects.push({ name: "Mindflower", path: reviewRoot, kind: "model" });
+    intake.projects.push({ name: "Old Modly source", path: queue, kind: "model" });
+    store.save(intake);
+    assert.equal(store.listModlyModels(intake).models.length, 2);
+    assert.equal(store.refreshSources(intake).ids.length, 0, "parent and overlapping imported folders skip the review folder");
+    assert.equal(store.search(intake).total, 0);
+    assert.throws(() => store.inspectModlyModel(intake, teal), /outside the Modly Library/);
+    const inspected = store.inspectModlyModel(intake, poster);
+    const approval = { ...inspected, name: "Poster Frame", project: "Mindflower", asset_set: "Market Props" };
+    assert.throws(() => store.approveModlyModel({ ...approval, size: 0 }), /changed/);
+    const promoted = store.approveModlyModel(approval);
+    assert.equal(promoted.review, "approved");
+    assert.equal(path.dirname(promoted.file), path.join(reviewRoot, "Mindflower", "Sets", "Market Props", "Models"));
+    assert.ok(fs.existsSync(poster) && fs.existsSync(keepWaiting) && fs.existsSync(promoted.file));
+    assert.equal(store.search(store.load()).total, 1);
+    assert.deepEqual(store.listModlyModels(store.load()).models.map((m) => m.file), [keepWaiting]);
+    assert.throws(() => store.approveModlyModel(approval), /already in the catalog/);
+    assert.ok(!store.ownedFiles(store.findAsset(store.load(), promoted.id)).includes(poster));
+    fs.appendFileSync(poster, "new bytes");
+    assert.ok(store.listModlyModels(store.load()).models.some((m) => m.file === poster), "a changed source must be reviewed again");
+    const refreshedIntake = store.load();
+    assert.deepEqual(store.refreshSources(refreshedIntake).updated, []);
+    assert.equal(store.search(refreshedIntake).total, 1, "a new intake revision must not enter the main catalog via refresh");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
