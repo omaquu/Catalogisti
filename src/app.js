@@ -13,6 +13,8 @@
   let thumbBusy = false;
   let modlyImage = null;
   let modlyRunning = false;
+  let modlyContext = null;
+  let thumbPriority = null;
   let selectingSeries = false;
   let assigningSeries = false;
   const seriesSelection = new Set();
@@ -36,7 +38,16 @@
     return "asset://local/" + parts.map(encodeURIComponent).join("/");
   }
   function thumbUrl(a) {
-    return a.thumbnail ? toUrl(info.dataDir + "/" + a.thumbnail) + "?v=" + encodeURIComponent(a.thumb_mtime || "") : "";
+    return a.thumbnail ? toUrl(info.dataDir + "/" + a.thumbnail) + "?v=" + encodeURIComponent(a.preview_token || a.thumb_mtime || "") : "";
+  }
+  function modelUrl(a, file = a.file) {
+    return file === a.file ? toUrl(file) + "?v=" + encodeURIComponent(a.preview_token || a.mtime || "") : toUrl(file);
+  }
+  function supportedImage(file) { return /\.(png|jpe?g|webp)$/i.test(file || ""); }
+  function previewImage(a) {
+    if (state.media?.type === "image") return state.media.file;
+    if (a.kind === "texture") return a.maps?.[state.mapView] || a.maps?.albedo || a.file;
+    return null;
   }
   function bytes(n) { return n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.round(n / 1024) + " KB"; }
   function decision(a) { return a.review?.decision || "unreviewed"; }
@@ -298,29 +309,48 @@
     $("modly-start").disabled = !file;
   }
 
-  function openModly() {
-    const current = selectedAsset();
+  function openModly({ mode = "generate", asset = selectedAsset(), image = null } = {}) {
+    const current = asset;
+    const dlg = $("dlg-modly");
+    if (dlg.open || modlyRunning) return;
+    const existing = mode !== "generate";
+    const retexture = mode === "retexture";
+    const context = { mode, assetId: existing ? current.id : undefined };
+    modlyContext = context;
+    $("modly-title").textContent = existing ? (retexture ? "Retexture " : "Regenerate ") + current.name
+      : "Generate a model with Modly MCP";
+    $("modly-workflow").textContent = retexture ? "TRELLIS.2 Texture Mesh · Existing GLB"
+      : "Hunyuan Shape 2.1 → Optimize Mesh → TRELLIS.2 Texture Mesh";
+    $("modly-version-hint").hidden = !existing;
+    const assetFields = $("modly-asset-fields");
+    assetFields.hidden = assetFields.disabled = existing;
+    const triangles = $("modly-triangles");
+    triangles.hidden = triangles.disabled = retexture;
+    $("modly-start").textContent = retexture ? "Retexture model" : existing ? "Regenerate model" : "Generate model";
     const projects = [...new Set(lib.assets.map((a) => a.project).filter(Boolean))].sort();
     $("modly-projects").replaceChildren(...projects.map((value) => el("option", { value })));
-    $("modly-project").value = state.project || current?.project || (projects.includes("Mindflower") ? "Mindflower" : projects[0]) || "Unsorted";
+    $("modly-project").value = current?.project || state.project || (projects.includes("Mindflower") ? "Mindflower" : projects[0]) || "Unsorted";
     $("modly-sets").replaceChildren(...setChoices($("modly-project").value));
-    $("modly-set").value = state.assetSet || (current?.project === $("modly-project").value ? current.asset_set : "") || "";
+    $("modly-set").value = current?.asset_set || (state.project === $("modly-project").value ? state.assetSet : "") || "";
     const category = current?.kind === "model" ? cats(current)[0] : "Other";
     $("modly-category").replaceChildren(...[...new Set([...info.categories.model, category])].map((value) => el("option", { value }, value)));
     $("modly-category").value = category;
-    $("modly-name").value = "";
-    $("modly-target").value = current?.source?.budget || 8000;
+    $("modly-name").value = image && current?.kind === "texture" ? current.name : "";
+    $("modly-target").value = current?.source?.budget || (mode === "regenerate" ? Math.max(100, Math.min(current.triangles || 8000, 1000000)) : 8000);
     $("modly-status").textContent = "";
     $("modly-progress").hidden = true;
-    const reference = current?.kind === "model" ? current.source?.image : null;
-    pickModlyImage(reference && /\.(png|jpe?g|webp)$/i.test(reference) ? reference : null);
-    $("dlg-modly").showModal();
+    pickModlyImage(supportedImage(image) ? image : null);
+    dlg.showModal();
+    if (!modlyImage && current?.kind === "model") api.references(current.id).then((refs) => {
+      if (dlg.open && modlyContext === context && !modlyImage) pickModlyImage(refs.find(supportedImage) || null);
+    }).catch(() => {});
   }
 
   async function generateWithModly(event) {
     event.preventDefault();
     if (!modlyImage || modlyRunning) return;
     const options = {
+      ...modlyContext,
       image: modlyImage, name: $("modly-name").value, project: $("modly-project").value,
       asset_set: $("modly-set").value, category: $("modly-category").value, target: $("modly-target").valueAsNumber,
     };
@@ -335,7 +365,9 @@
       $("tris-filter").value = "";
       setFilter({ project: asset.project, assetSet: asset.asset_set || "" });
       select(asset.id);
-      say("Added " + asset.name + " · " + fmt.format(asset.triangles) + " / " + fmt.format(options.target) + " target triangles");
+      const label = options.mode === "retexture" ? "Retextured " : options.mode === "regenerate" ? "Regenerated " : "Added ";
+      say(label + asset.name + " · " + fmt.format(asset.triangles) +
+        (options.mode === "retexture" ? " triangles" : " / " + fmt.format(options.target) + " target triangles"));
     } catch (error) {
       $("modly-status").textContent = error.message;
     } finally {
@@ -487,12 +519,14 @@
     $("insp-kind").textContent = a.kind;
     $("insp-kind").className = "kind-badge " + a.kind;
     $("act-clean").hidden = !(a.kind === "model" && /\.glb$/i.test(a.file));
+    $("act-regenerate-modly").hidden = $("act-refresh-thumbnail").hidden = a.kind !== "model";
     if (document.activeElement !== $("insp-name")) $("insp-name").value = a.name;
     if (document.activeElement !== $("insp-set")) $("insp-set").value = a.asset_set || "";
     $("set-names").replaceChildren(...setChoices(a.project));
     renderCategories(a);
     renderDupBanner(a);
     if (resetPreview) renderPreview(a);
+    else $("act-generate-image").hidden = !supportedImage(previewImage(a));
     renderMaps(a);
     renderTags(a);
     renderMeta(a);
@@ -613,12 +647,13 @@
     const box = $("preview");
     disposeSphere(box);
     const m = state.media;
+    $("act-generate-image").hidden = !supportedImage(previewImage(a));
     $("preview-caption").textContent = m && !(m.label || "").startsWith("Current") ? (m.type === "image" ? "Source image: " : "Earlier version: ") + base(m.file) : "";
     if (m && m.type === "image" && a.kind === "model") {
       box.replaceChildren(el("a", { href: "#", title: "Open in the default viewer", onclick: (e) => { e.preventDefault(); api.openFile(m.file); } },
         el("img", { src: toUrl(m.file), alt: "Source image" })));
     } else if (a.kind === "model") {
-      const view = modelViewer(toUrl(m?.file || a.file), { "shadow-intensity": "0.8", "interaction-prompt-threshold": "1500", alt: a.name });
+      const view = modelViewer(modelUrl(a, m?.file || a.file), { "shadow-intensity": "0.8", "interaction-prompt-threshold": "1500", alt: a.name });
       box.replaceChildren(view);
       // No current thumbnail yet: take it from this preview as soon as the model is shown.
       const mv = view.querySelector("model-viewer");
@@ -765,7 +800,7 @@
     const stage = $("view-stage");
     disposeSphere(stage);
     if (a.kind === "model") {
-      stage.replaceChildren(modelViewer(toUrl(state.media?.type === "model" ? state.media.file : a.file), { "shadow-intensity": "1", "interaction-prompt-threshold": "800", alt: a.name }));
+      stage.replaceChildren(modelViewer(modelUrl(a, state.media?.type === "model" ? state.media.file : a.file), { "shadow-intensity": "1", "interaction-prompt-threshold": "800", alt: a.name }));
     } else {
       dlg.addEventListener("transitionend", () => {}, { once: true });
       requestAnimationFrame(() => mountSphere(stage, a, "sphere"));
@@ -777,7 +812,8 @@
     if (a.kind === "model") {
       add("Triangles", fmt.format(a.triangles || 0) + (a.source?.budget ? " (budget " + fmt.format(a.source.budget) + ")" : ""));
       if (a.bounds) add("Size (m)", a.bounds.map((x) => x.toFixed(2)).join(" × "));
-      add("Textures", textureSummary(a).textContent.replace(" Shrink…", ""));
+      const summary = textureSummary(a);
+      add("Textures", typeof summary === "string" ? summary : summary.textContent.replace(" Shrink…", ""));
     } else {
       add("Maps", Object.keys(a.maps || {}).join(", "));
       if (a.pixel_size) add("Pixels", a.pixel_size.join(" × "));
@@ -799,7 +835,9 @@
       const budget = a.source?.budget;
       add("Triangles", fmt.format(a.triangles || 0) + (budget ? " / budget " + fmt.format(budget) : ""), budget && a.triangles > budget ? "over" : "");
       if (a.bounds) add("Size (m)", a.bounds.map((x) => x.toFixed(2)).join(" × "));
-      add("Textures", textureSummary(a), a.embedded_images ? "" : "over");
+      const retexture = /\.glb$/i.test(a.file) ? el("button", { type: "button", class: "small",
+        onclick: () => openModly({ mode: "retexture", asset: a, image: previewImage(a) }) }, "Retexture with Modly…") : null;
+      add("Textures", el("span", {}, textureSummary(a), " ", retexture), a.embedded_images ? "" : "over");
       const maps = Object.entries(a.texture_files || {});
       if (maps.length) add("Exported maps", el("span", {}, ...maps.map(([name, file]) =>
         el("a", { href: "#", style: "display:block", onclick: (e) => { e.preventDefault(); api.showInFolder(file); } }, name))));
@@ -1049,7 +1087,21 @@
     $("btn-clear").addEventListener("click", confirmClearLibrary);
     $("btn-organize").addEventListener("click", openOrganize);
     $("org-sets-only").addEventListener("change", fillOrganize);
-    $("btn-modly").addEventListener("click", openModly);
+    $("btn-modly").addEventListener("click", () => openModly());
+    $("btn-refresh").addEventListener("click", async () => {
+      $("btn-refresh").disabled = true;
+      say("Refreshing model sources…");
+      try {
+        const result = await call(api.refreshSources);
+        for (const id of result.updated) thumbFailed.delete(id);
+        if (result.updated.includes(state.selected)) state.media = null;
+        await reload();
+        renderInspector(true);
+        say(result.sources ? "Scanned " + result.sources + " folders · " + result.ids.length + " new models · " +
+          result.updated.length + " updated models" : "No imported model folders. Add a folder with + Import.");
+      } catch { /* call already reports the error */ }
+      finally { $("btn-refresh").disabled = false; }
+    });
     $("modly-project").addEventListener("input", () => $("modly-sets").replaceChildren(...setChoices($("modly-project").value.trim())));
     $("modly-image").addEventListener("click", async () => {
       const file = await call(api.modlyPickImage);
@@ -1162,6 +1214,29 @@
       if (r) { say("Replaced " + a.name + ". The old file is kept in the version history."); await reload(); renderInspector(true); }
     });
     $("act-request").addEventListener("click", () => { const a = selectedAsset(); if (a) openRequestDialog(a); });
+    $("act-regenerate-modly").addEventListener("click", () => {
+      const a = selectedAsset();
+      if (a?.kind === "model") openModly({ mode: "regenerate", asset: a, image: previewImage(a) });
+    });
+    $("act-generate-image").addEventListener("click", () => {
+      const a = selectedAsset();
+      const image = a && previewImage(a);
+      if (supportedImage(image)) openModly({ asset: a, image });
+    });
+    $("act-refresh-thumbnail").addEventListener("click", async () => {
+      const a = selectedAsset();
+      if (a?.kind !== "model") return;
+      try {
+        const fresh = await call(api.refreshThumbnail, a.id);
+        Object.assign(a, fresh);
+        thumbFailed.delete(a.id);
+        thumbPriority = a.id;
+        if (state.selected === a.id) { state.media = null; renderInspector(true); }
+        renderGrid();
+        say("Rendering a new thumbnail for " + a.name + "…");
+        await pumpThumbnails();
+      } catch { /* call already reports the error */ }
+    });
     $("act-delete").addEventListener("click", () => {
       const a = selectedAsset(); if (!a) return;
       const members = groupOf(a);
@@ -1209,7 +1284,7 @@
 
   async function thumbForModel(a) {
     const stage = $("thumb-stage");
-    const src = toUrl(a.file);
+    const src = modelUrl(a);
     const mv = el("model-viewer", { "environment-image": "neutral", exposure: "1.05", "shadow-intensity": "0", "interaction-prompt": "none", "camera-orbit": "35deg 70deg auto" });
     stage.replaceChildren(mv);
     await new Promise((resolve, reject) => {
@@ -1228,18 +1303,35 @@
     return blob;
   }
 
+  async function saveThumbnail(a, blob) {
+    const source = { file: a.file, mtime: a.mtime, preview_token: a.preview_token };
+    const rel = await api.saveThumbnail(a.id, new Uint8Array(await blob.arrayBuffer()), THUMB_VER, source);
+    if (!rel) return false;
+    const current = lib.assets.find((x) => x.id === a.id && x.file === source.file && x.preview_token === source.preview_token && x.mtime === source.mtime);
+    if (!current) return false;
+    current.thumbnail = rel;
+    current.thumb_mtime = current.mtime;
+    current.thumb_ver = THUMB_VER;
+    const img = $("grid").querySelector('[data-id="' + CSS.escape(a.id) + '"] .thumb');
+    if (img) img.replaceChildren(el("img", { src: thumbUrl(current), alt: "" }), ...[...img.querySelectorAll(".badge")]);
+    if (thumbPriority === a.id) {
+      thumbPriority = null;
+      say("Updated the thumbnail for " + current.name + ".");
+    }
+    return true;
+  }
+
   async function thumbFromPreview(a, mv) {
+    const source = { ...a };
     try {
       await mv.updateComplete;
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 300))));
-      if (!mv.isConnected || state.selected !== a.id) return;
+      if (!mv.isConnected || state.selected !== a.id || mv.src !== modelUrl(source)) return;
       const blob = await mv.toBlob({ mimeType: "image/png", idealAspect: false });
-      const rel = await api.saveThumbnail(a.id, new Uint8Array(await blob.arrayBuffer()), THUMB_VER);
-      a.thumbnail = rel; a.thumb_mtime = a.mtime; a.thumb_ver = THUMB_VER;
+      if (!await saveThumbnail(source, blob)) return;
       thumbFailed.delete(a.id);
-      const img = $("grid").querySelector('[data-id="' + CSS.escape(a.id) + '"] .thumb');
-      if (img) img.replaceChildren(el("img", { src: thumbUrl(a), alt: "" }), ...[...img.querySelectorAll(".badge")]);
-      renderVariants(a); renderMedia(a);
+      const current = selectedAsset();
+      if (current?.id === a.id) { renderVariants(current); renderMedia(current); }
     } catch { /* the background renderer will try again */ }
   }
 
@@ -1262,15 +1354,18 @@
         const visible = new Set(results().slice(0, state.limit).map((a) => a.id));
         const todo = lib.assets.filter((a) => (!a.thumbnail || a.thumb_mtime !== a.mtime || (a.thumb_ver || 1) < THUMB_VER) && !thumbFailed.has(a.id))
           .sort((x, y) => Number(!y.thumbnail) - Number(!x.thumbnail) || Number(visible.has(y.id)) - Number(visible.has(x.id)));
-        const a = todo[0];
-        if (!a) break;
+        const next = todo.find((entry) => entry.id === thumbPriority) || todo[0];
+        if (!next) break;
+        const a = { ...next };
         try {
           const blob = a.kind === "model" ? await thumbForModel(a) : await thumbForTexture(a);
-          const rel = await api.saveThumbnail(a.id, new Uint8Array(await blob.arrayBuffer()), THUMB_VER);
-          a.thumbnail = rel; a.thumb_mtime = a.mtime; a.thumb_ver = THUMB_VER;
-          const img = $("grid").querySelector('[data-id="' + CSS.escape(a.id) + '"] .thumb');
-          if (img) img.replaceChildren(el("img", { src: thumbUrl(a), alt: "" }), ...[...img.querySelectorAll(".badge")]);
-        } catch { thumbFailed.add(a.id); }
+          await saveThumbnail(a, blob);
+        } catch {
+          const current = lib.assets.find((asset) => asset.id === a.id);
+          if (current?.file !== a.file || current?.preview_token !== a.preview_token) continue;
+          thumbFailed.add(a.id);
+          if (thumbPriority === a.id) { thumbPriority = null; say("Could not render the thumbnail for " + a.name + "."); }
+        }
       }
     } finally { thumbBusy = false; }
   }

@@ -202,6 +202,7 @@ app.whenReady().then(() => {
   });
   handle("sources:enable", (source, enabled) => mutate((lib) => store.setSourceEnabled(lib, source, enabled)));
   handle("sources:list", () => store.listSources(store.load()));
+  handle("sources:refresh", () => mutate((lib) => store.refreshSources(lib)));
   handle("sources:remove", (source) => mutate((lib) => store.removeSource(lib, source)));
   handle("library:clear", () => mutate((lib) => store.clearLibrary(lib)));
   handle("library:info", () => ({ dataDir: store.dataDir(), libraryFile: store.libraryPath(), mcp: mcpConfig(),
@@ -269,11 +270,22 @@ app.whenReady().then(() => {
     if (!filePaths?.length) return null;
     return mutate((l) => store.replaceFile(l, id, filePaths[0], "Replaced in the app", "owner"));
   });
-  handle("asset:thumbnail", (id, bytes, ver = 1) => {
-    const rel = "thumbs/" + id + ".png";
+  handle("asset:refreshThumbnail", (id) => mutate((lib) => {
+    const asset = store.findAsset(lib, id);
+    if (asset.kind !== "model") throw new Error("Choose a model to refresh its thumbnail.");
+    store.refreshModel(asset, true);
+    return asset;
+  }));
+  handle("asset:thumbnail", (id, bytes, ver, source) => mutate((lib) => {
+    const a = store.findAsset(lib, id);
+    if (a.file !== source.file || a.mtime !== source.mtime || a.preview_token !== source.preview_token) return null;
+    const rel = "thumbs/" + a.id + ".png";
     fs.writeFileSync(path.join(store.dataDir(), rel), Buffer.from(bytes));
-    return mutate((lib) => { const a = store.findAsset(lib, id); a.thumbnail = rel; a.thumb_mtime = a.mtime; a.thumb_ver = ver; return rel; });
-  });
+    a.thumbnail = rel;
+    a.thumb_mtime = a.mtime;
+    a.thumb_ver = ver;
+    return rel;
+  }));
 
   handle("request:create", (r) => mutate((lib) => store.createRequest(lib, r, "owner")));
   handle("request:update", (id, fields) => mutate((lib) => store.updateRequest(lib, id, fields, "owner")));

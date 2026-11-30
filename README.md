@@ -52,6 +52,12 @@ and let AI agents use the same library through an MCP server.
   workflow uses Hunyuan Shape 2.1, Optimize Mesh and TRELLIS.2 Texture Mesh
   (1024 texture resolution and 2048 px atlas). Catalogisti verifies the final
   triangle count and adds the model for review.
+- **Modly actions on assets** let you regenerate a selected model, retexture its
+  existing GLB with TRELLIS.2, or generate from an image in the preview. Model
+  regeneration and retexturing save the previous GLB in the version history.
+- **Refresh sources** scans enabled imported model folders for new files and
+  re-reads changed models. **Refresh thumbnail** redraws the selected model's
+  card image from its current file.
 - **Ready vs unapproved**: Models/Textures and the category tree list approved
   assets; everything else is under Unapproved. Filter models by triangle count.
 - **Tags**: hover a tag to delete it, `+` to add; typing suggests existing tags

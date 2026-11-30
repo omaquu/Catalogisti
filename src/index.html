@@ -24,7 +24,9 @@
       <button role="menuitem" data-import="files" type="button">Single files…</button>
       <button role="menuitem" data-import="texlib" type="button">Shared texture library…</button>
     </div>
-    <div class="import-row"><button id="btn-modly" class="primary" type="button">Modly MCP</button></div>
+    <div class="import-row"><button id="btn-modly" class="primary" type="button">Modly MCP</button>
+      <button id="btn-refresh" type="button" title="Scan imported folders for new and changed models">Refresh sources</button>
+    </div>
     <nav class="side-scroll">
       <p class="side-heading">Library</p>
       <div id="views" class="nav-list"></div>
@@ -88,6 +90,7 @@
       </div>
       <div id="preview" class="preview"></div>
       <p id="preview-caption" class="preview-caption"></p>
+      <button id="act-generate-image" type="button" class="small" hidden>Generate model from image…</button>
       <div id="maps" class="maps"></div>
       <div id="media-wrap" class="field" hidden>
         <span class="label">Made from &amp; versions — click to view</span>
@@ -118,6 +121,8 @@
         <button id="act-clean" type="button" title="Remove loose floating pieces, fill small holes, shrink textures">Clean up model…</button>
         <button id="act-replace" type="button" title="Swap to a corrected file; the old one stays in the version history">Replace with fixed version…</button>
         <button id="act-request" type="button">Request regeneration</button>
+        <button id="act-regenerate-modly" type="button">Regenerate with Modly…</button>
+        <button id="act-refresh-thumbnail" type="button">Refresh thumbnail</button>
       </div>
       <form id="review" class="review">
         <h3>Quality review</h3>
@@ -197,20 +202,25 @@
 
 <dialog id="dlg-modly">
   <form id="modly-form">
-    <h2>Generate a model with Modly MCP</h2>
-    <p class="hint">Hunyuan Shape 2.1 → Optimize Mesh → TRELLIS.2 Texture Mesh</p>
-    <label for="modly-name">Model name</label>
-    <input id="modly-name" type="text" maxlength="100" required>
-    <label for="modly-project">Project</label>
-    <input id="modly-project" type="text" list="modly-projects" maxlength="100" required>
-    <datalist id="modly-projects"></datalist>
-    <label for="modly-set">Asset set <span class="hint">(optional)</span></label>
-    <input id="modly-set" type="text" list="modly-sets" maxlength="100">
-    <datalist id="modly-sets"></datalist>
-    <label for="modly-category">Category</label>
-    <select id="modly-category"></select>
-    <label for="modly-target">Target triangles</label>
-    <input id="modly-target" type="number" min="100" max="1000000" step="1" value="8000" required>
+    <h2 id="modly-title">Generate a model with Modly MCP</h2>
+    <p id="modly-workflow" class="hint"></p>
+    <p id="modly-version-hint" class="hint" hidden>The previous GLB stays in the version history.</p>
+    <fieldset id="modly-asset-fields" class="modly-fields">
+      <label for="modly-name">Model name</label>
+      <input id="modly-name" type="text" maxlength="100" required>
+      <label for="modly-project">Project</label>
+      <input id="modly-project" type="text" list="modly-projects" maxlength="100" required>
+      <datalist id="modly-projects"></datalist>
+      <label for="modly-set">Asset set <span class="hint">(optional)</span></label>
+      <input id="modly-set" type="text" list="modly-sets" maxlength="100">
+      <datalist id="modly-sets"></datalist>
+      <label for="modly-category">Category</label>
+      <select id="modly-category"></select>
+    </fieldset>
+    <fieldset id="modly-triangles" class="modly-fields">
+      <label for="modly-target">Target triangles</label>
+      <input id="modly-target" type="number" min="100" max="1000000" step="1" value="8000" required>
+    </fieldset>
     <p class="hint">Texture resolution 1024 · Atlas 2048 px</p>
     <div class="reference-choice">
       <button id="modly-image" type="button">Choose reference image…</button>

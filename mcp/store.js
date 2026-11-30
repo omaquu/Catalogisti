@@ -381,15 +381,17 @@ function walk(root, exts, out = []) {
  * Import every model (.glb/.gltf) or texture (images, grouped into PBR sets) under a folder.
  * Files already in the library (same path) are skipped. Returns {added, skipped, ids}.
  */
-function importFolder(lib, root, { kind = "model", project, by = "app" } = {}) {
+function importFolder(lib, root, { kind = "model", project, by = "app", refresh = false } = {}) {
   root = path.resolve(root);
-  const relinked = missingCount(lib) ? relinkMoved(lib, [root]) : null;
+  const relinked = !refresh && missingCount(lib) ? relinkMoved(lib, [root]) : null;
   // A subfolder of an existing source (e.g. Mindflower\Textures) belongs to that source's project.
   const parent = lib.projects.find((pr) => under(root, pr.path) && path.resolve(pr.path).toLowerCase() !== root.toLowerCase());
   project = project || parent?.name || path.basename(root);
   const added = [], skipped = [];
-  const known = new Set(lib.assets.flatMap((a) => [a.file, ...(a.locations || []), ...Object.values(a.maps || {}),
-    ...Object.values(a.texture_files || {}), ...referencesFor(a)]).filter(Boolean).map((f) => path.resolve(f).toLowerCase()));
+  const known = new Set(lib.assets.flatMap((a) => kind === "model"
+    ? [a.file, ...(a.locations || []), ...(a.versions || []).map((v) => v.file)]
+    : [a.file, ...(a.locations || []), ...Object.values(a.maps || {}), ...Object.values(a.texture_files || {}), ...referencesFor(a)]
+  ).filter(Boolean).map((f) => path.resolve(f).toLowerCase()));
   const now = new Date().toISOString();
   if (kind === "model") {
     const sidecars = new Map();
@@ -401,6 +403,7 @@ function importFolder(lib, root, { kind = "model", project, by = "app" } = {}) {
       const meta = sidecars.get(dir).get(stem.toLowerCase()) || {};
       const folder = path.relative(root, dir).replace(/\\/g, "/") || ".";
       const m = path.extname(file).toLowerCase() === ".glb" ? measureGlb(file) : { triangles: 0, images: 0, bounds: null };
+      if (refresh && /\.glb$/i.test(file) && !m.triangles) continue;
       const name = meta.name && typeof meta.name === "string" && !/^[a-z0-9_]+$/.test(meta.name) ? meta.name : prettyName(file);
       const categories = classifyModels(stem + " " + (meta.role || "") + " " + folder, meta.category);
       const asset = {
@@ -451,12 +454,54 @@ function importFolder(lib, root, { kind = "model", project, by = "app" } = {}) {
     }
   }
   const existing = lib.projects.find((p) => p.path.toLowerCase() === root.toLowerCase());
-  if (existing) delete existing.enabled; // importing a folder again ticks it again
-  else if (parent) delete parent.enabled; // already covered by the source above it
-  else lib.projects.push({ name: project, path: root, kind, imported: now });
-  const duplicates = findDuplicates(lib, added);
+  if (!refresh) {
+    if (existing) delete existing.enabled;
+    else if (parent) delete parent.enabled;
+    else lib.projects.push({ name: project, path: root, kind, imported: now });
+  }
+  const duplicates = added.length ? findDuplicates(lib, added) : [];
   for (const d of duplicates) lib.assets.find((x) => x.id === d.id).possible_duplicate_of = d.matches.map((m) => m.id);
   return { added: added.length, skipped: skipped.length, ids: added, duplicates, relinked };
+}
+
+function refreshModel(a, force = false) {
+  const stat = fs.statSync(a.file, { throwIfNoEntry: false });
+  if (!stat?.isFile()) {
+    if (force) throw new Error("Model file is missing: " + a.file);
+    return false;
+  }
+  const mtime = stat.mtime.toISOString();
+  const changed = a.size !== stat.size || a.mtime !== mtime;
+  if (!force && !changed) return false;
+  if (changed) {
+    if (/\.glb$/i.test(a.file)) {
+      const m = measureGlb(a.file);
+      if (!m.triangles) {
+        if (force) throw new Error("Could not read a complete model from " + a.file);
+        return false;
+      }
+      Object.assign(a, { triangles: m.triangles, bounds: m.bounds, embedded_images: m.images, textures: m.textures || [] });
+      delete a.texture_files;
+      delete a.texture_source;
+    }
+    a.size = stat.size;
+    a.mtime = mtime;
+    a.updated = new Date().toISOString();
+  }
+  a.thumbnail = null;
+  a.preview_token = crypto.randomUUID();
+  return true;
+}
+
+function refreshSources(lib) {
+  const updated = visibleAssets(lib).filter((a) => a.kind === "model" && refreshModel(a)).map((a) => a.id);
+  const sources = lib.projects.filter((p) => p.enabled !== false &&
+    ["model", "organized"].includes(p.kind) && fs.statSync(p.path, { throwIfNoEntry: false })?.isDirectory());
+  const ids = [];
+  for (const source of sources) {
+    ids.push(...importFolder(lib, source.path, { project: source.name, refresh: true }).ids);
+  }
+  return { updated, ids, sources: sources.length };
 }
 
 /** Import tiling surface textures (walls, ground…) from a shared texture library catalog.json. */
@@ -1142,7 +1187,7 @@ function replaceFile(lib, id, file, note, by = "app") {
   file = path.resolve(file);
   if (!fs.existsSync(file)) throw new Error("File not found: " + file);
   a.versions = a.versions || [];
-  a.versions.push({ file: a.file, triangles: a.triangles, size: a.size, replaced: new Date().toISOString(), review: a.review, note: note || "" });
+  a.versions.push({ file: a.file, triangles: a.triangles, size: a.size, replaced: new Date().toISOString(), review: a.review, source: a.source, note: note || "" });
   a.file = file;
   delete a.texture_files;
   delete a.texture_source;
@@ -1155,6 +1200,7 @@ function replaceFile(lib, id, file, note, by = "app") {
   }
   a.thumbnail = null;
   a.review = { decision: "unreviewed", flags: [], notes: "Replaced: " + (note || "new version") + ". Previous review kept in versions.", updated: new Date().toISOString(), by };
+  a.preview_token = crypto.randomUUID();
   a.updated = new Date().toISOString();
   return a;
 }
@@ -1439,6 +1485,7 @@ function restoreVersion(lib, id, index, by = "app") {
   if (!fs.existsSync(v.file)) throw new Error("That version's file no longer exists: " + v.file);
   a.versions.splice(index, 1);
   replaceFile(lib, id, v.file, "Restored earlier version", by);
+  if (v.source) a.source = v.source;
   if (v.review) a.review = { ...v.review, notes: (v.review.notes ? v.review.notes + "\n" : "") + "[restored " + new Date().toISOString().slice(0, 10) + "]" };
   return a;
 }
@@ -1540,6 +1587,6 @@ module.exports = {
   setDataDir, dataDir, libraryPath, thumbsDir, load, save, mutate, emptyLibrary,
   slugify, normTag, autoTags, classifyModel, classifyTexture, measureGlb, splitMap,
   importFolder, importTextureLibrary, addAsset, replaceFile, setCategory, editTags, setReview, updateAsset,
-  assetSet, listAssetSets, registerAsset, assignAssetSet,
+  assetSet, listAssetSets, registerAsset, assignAssetSet, refreshModel, refreshSources,
   libraryRoot, planOrganize, organizeLibrary, undoOrganize, imageSize, imageFileSize, rewriteGlbImages, relinkMoved, locateSource, resolveMoved, missingCount, listSources, setSourceEnabled, isVisible, visibleAssets, removeSource, clearLibrary, classifyModels, normalizeCategories, findDuplicates, resolveDuplicate, identicalFiles, editCategories, deleteAsset, ownedFiles, groupMembers, linkAssets, unlinkAsset, autoGroup, referencesFor, restoreVersion, findAsset, search, summary, needsFix, tagCounts, createRequest, updateRequest, completeRequest,
 };

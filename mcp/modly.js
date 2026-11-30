@@ -89,10 +89,30 @@ async function complete(mcp, kind, start, params, label, report, pause) {
   throw new Error(label + " is still running in Modly. Run ID: " + id);
 }
 
-async function runWorkflow(mcp, image, target, report, pause = delay) {
+async function workspaceFor(mcp) {
   const paths = await mcp.call("modly.config.paths.get");
   if (!paths.paths?.workspace_dir) throw new Error("Modly did not report an active workspace.");
-  const workspace = fs.realpathSync(paths.paths.workspace_dir);
+  return fs.realpathSync(paths.paths.workspace_dir);
+}
+
+async function textureMesh(mcp, image, mesh, workspace, report, pause, target) {
+  const label = "TRELLIS.2 Texture Mesh";
+  report({ stage: label, status: "starting" });
+  const run = await complete(mcp, "workflowRun", "createFromImage", {
+    imagePath: image, modelId: TEXTURE, params: { ...TEXTURE_PARAMS, mesh_path: mesh },
+  }, label, report, pause);
+  const output = meshPath(workspace, run);
+  const measured = store.measureGlb(output.file);
+  if (!measured.images || !measured.triangles || (target !== undefined && measured.triangles > target)) {
+    const budget = target === undefined ? "" : " for a target of " + target;
+    throw new Error("TRELLIS.2 returned " + measured.triangles + " triangles and " + measured.images +
+      " embedded textures" + budget + ". Output: " + output.file);
+  }
+  return { file: output.file, runs: [run.id], triangles: measured.triangles };
+}
+
+async function runWorkflow(mcp, image, target, report, pause = delay) {
+  const workspace = await workspaceFor(mcp);
   const runs = [];
   async function model(modelId, params, label) {
     report({ stage: label, status: "starting" });
@@ -122,19 +142,27 @@ async function runWorkflow(mcp, image, target, report, pause = delay) {
   if (measured < 1 || measured > target) {
     throw new Error("Optimize Mesh produced " + measured + " triangles for a target of " + target + ".");
   }
-  const texture = await model(TEXTURE, { ...TEXTURE_PARAMS, mesh_path: optimized.relative }, "TRELLIS.2 Texture Mesh");
-  const final = store.measureGlb(texture.file);
-  if (!final.images || !final.triangles || final.triangles > target) {
-    throw new Error("TRELLIS.2 returned " + final.triangles + " triangles and " + final.images +
-      " embedded textures for a target of " + target + ". Output: " + texture.file);
-  }
-  return { file: texture.file, runs, triangles: final.triangles };
+  const result = await textureMesh(mcp, image, optimized.relative, workspace, report, pause, target);
+  return { ...result, runs: runs.concat(result.runs) };
+}
+
+async function runRetexture(mcp, image, model, report, pause = delay) {
+  const workspace = await workspaceFor(mcp);
+  // TRELLIS.2 accepts an absolute local path for an existing catalog mesh.
+  return textureMesh(mcp, image, fs.realpathSync(model), workspace, report, pause);
 }
 
 async function generate(options, report) {
+  const mode = options.mode || "generate";
+  if (!["generate", "regenerate", "retexture"].includes(mode)) throw new Error("Unknown Modly action.");
+  const original = mode === "generate" ? null : store.findAsset(store.load(), options.assetId);
+  if (original && original.kind !== "model") throw new Error("Choose a model for this Modly action.");
+  if (mode === "retexture" && !/\.glb$/i.test(original.file)) throw new Error("Modly retexturing requires a GLB model.");
   const target = Number(options.target);
-  if (!Number.isSafeInteger(target) || target < 100 || target > 1000000) throw new Error("Enter a triangle target from 100 to 1,000,000.");
-  const name = String(options.name || "").trim();
+  if (mode !== "retexture" && (!Number.isSafeInteger(target) || target < 100 || target > 1000000)) {
+    throw new Error("Enter a triangle target from 100 to 1,000,000.");
+  }
+  const name = original?.name || String(options.name || "").trim();
   if (!name) throw new Error("Enter a name for the generated model.");
   const image = options.image;
   if (typeof image !== "string" || !path.isAbsolute(image) || !/\.(png|jpe?g|webp)$/i.test(image) || !fs.statSync(image, { throwIfNoEntry: false })?.isFile()) {
@@ -143,12 +171,23 @@ async function generate(options, report) {
   report({ stage: "Connecting to Modly MCP", status: "starting" });
   const mcp = await connect();
   try {
-    const result = await runWorkflow(mcp, image, target, report);
+    const result = mode === "retexture"
+      ? await runRetexture(mcp, image, original.file, report)
+      : await runWorkflow(mcp, image, target, report);
     report({ stage: "Registering GLB in Catalogisti", status: "running" });
+    if (original) {
+      const current = store.findAsset(store.load(), original.id);
+      if (original.file !== current.file || original.mtime !== current.mtime) {
+        throw new Error("The model changed while Modly was running. The generated GLB is at " + result.file);
+      }
+    }
     return store.registerAsset({
-      file: result.file, name, kind: "model", project: options.project?.trim() || "Unsorted",
-      asset_set: options.asset_set?.trim() || "", category: options.category || undefined,
-      source_image: image, tool: "Modly MCP · Huynuan to 3D", run_ids: result.runs, max_triangles: target,
+      file: result.file, name, kind: "model", replaces: original?.id,
+      project: original ? undefined : options.project?.trim() || "Unsorted",
+      asset_set: original ? undefined : options.asset_set?.trim() || "", category: options.category || undefined,
+      source_image: image, tool: mode === "retexture" ? "Modly MCP · TRELLIS.2 Texture Mesh" : "Modly MCP · Hunyuan to 3D",
+      note: original ? (mode === "retexture" ? "Retextured with Modly" : "Regenerated with Modly") : undefined,
+      run_ids: result.runs, max_triangles: mode === "retexture" ? undefined : target,
     }, "app", true);
   } catch (error) {
     if (/backend.*unavailable|fetch failed|ECONNREFUSED/i.test(error.message)) {
@@ -160,4 +199,4 @@ async function generate(options, report) {
   }
 }
 
-module.exports = { connect, generate, runWorkflow };
+module.exports = { connect, generate, runWorkflow, runRetexture };

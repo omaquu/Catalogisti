@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const store = require("../mcp/store");
-const { runWorkflow } = require("../mcp/modly");
+const { runWorkflow, runRetexture } = require("../mcp/modly");
 
 function fixture(dir, name, triangles) {
   const file = path.join(dir, name);
@@ -94,6 +94,12 @@ async function test() {
     assert.equal(texture.params.texture_size, 2048);
     assert.equal(texture.imagePath, image);
     assert.deepEqual(generated.runs, ["shape", "opt", "texture"]);
+    messages.length = 0;
+    const painted = await runRetexture(mcp, image, teal, () => {}, async () => {});
+    assert.deepEqual(painted.runs, ["texture"]);
+    assert.equal(messages.filter((m) => m.tool === "modly.workflowRun.createFromImage").length, 1);
+    assert.equal(messages.some((m) => m.tool === "modly.processRun.create"), false);
+    assert.equal(messages.find((m) => m.args?.modelId === "trellis2/refine").args.params.mesh_path, fs.realpathSync(teal));
     const registered = store.registerAsset({
       file: generated.file, kind: "model", name: "Teal Cuirass Trial", project: "Mindflower",
       asset_set: set, category: "Armor", max_triangles: 7000, source_image: image, run_ids: generated.runs,
@@ -103,6 +109,12 @@ async function test() {
     assert.ok(fs.existsSync(registered.texture_files["base_color.png"]));
     assert.equal(store.findAsset(store.load(), registered.id).source.budget, 7000);
     assert.equal(store.load().organize_log, undefined);
+    const replacement = store.registerAsset({ file: painted.file, replaces: registered.id, source_image: image, tool: "Modly Texture Mesh" }, "app", true);
+    assert.equal(replacement.id, registered.id);
+    const old = store.findAsset(store.load(), registered.id).versions.at(-1);
+    assert.equal(old.file, registered.file);
+    assert.ok(fs.existsSync(old.file));
+    assert.equal(old.source.budget, 7000);
     await assert.rejects(runWorkflow(mcp, image, 6000, () => {}, async () => {}), /6500 triangles/);
 
     const managed = path.join(root, "Mindflower", "Incoming");
@@ -132,6 +144,27 @@ async function test() {
     const restored = store.mutate((l) => { store.undoOrganize(l); return store.search(l, { asset_set: "North Watch" }); });
     assert.equal(restored.total, 3);
     assert.ok(restored.results.every((a) => fs.existsSync(a.file)));
+
+    const watched = path.join(dir, "watched");
+    fs.mkdirSync(watched);
+    fixture(watched, "watched.glb", 1000);
+    const fresh = store.emptyLibrary();
+    const { ids: [watchedId] } = store.importFolder(fresh, watched, { project: "Watch" });
+    const model = store.findAsset(fresh, watchedId);
+    model.thumbnail = "thumbs/original.png";
+    model.review.decision = "approved";
+    fixture(watched, "watched.glb", 21000);
+    fixture(watched, "new-model.glb", 9000);
+    const refreshed = store.refreshSources(fresh);
+    assert.deepEqual(refreshed.updated, [watchedId]);
+    assert.equal(refreshed.ids.length, 1);
+    assert.equal(model.review.decision, "approved");
+    assert.equal(model.triangles, 21000);
+    assert.equal(model.thumbnail, null);
+    const token = model.preview_token;
+    assert.equal(store.refreshModel(model, true), true);
+    assert.notEqual(model.preview_token, token);
+    assert.deepEqual(store.refreshSources(fresh).ids, []);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
