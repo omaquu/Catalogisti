@@ -69,11 +69,12 @@
       <input id="zoom" type="range" min="120" max="320" value="180" aria-label="Card size">
     </header>
     <div id="chips" class="chips" hidden></div>
-    <div id="series-bar" class="series-bar">
-      <button id="series-select" type="button" aria-pressed="false">Select assets</button>
-      <button id="series-select-all" type="button" hidden>Select search results</button>
+    <div id="selection-bar" class="selection-bar">
+      <button id="select-assets" type="button" aria-pressed="false">Select assets</button>
+      <button id="select-results" type="button" hidden>Select search results</button>
       <button id="series-assign" class="primary" type="button" hidden>Assign to series…</button>
-      <span id="series-count" class="hint" role="status" hidden></span>
+      <button id="delete-selected" class="danger" type="button" hidden>Delete selected…</button>
+      <span id="selection-count" class="hint" role="status" hidden></span>
     </div>
     <p id="message" class="message" role="status" aria-live="polite"></p>
     <div id="grid-wrap" class="grid-wrap"><div id="grid" class="grid"></div></div>
@@ -141,15 +142,16 @@
 <div id="thumb-stage" class="thumb-stage" aria-hidden="true"></div>
 
 <dialog id="dlg-delete">
-  <form method="dialog">
+  <form id="delete-form" method="dialog">
     <h2>Delete from the catalog?</h2>
     <div id="del-scope" class="del-scope"></div>
     <p class="label">These catalog entries are removed:</p>
     <ul id="del-list" class="del-list"></ul>
     <label class="check"><input id="del-trash" type="checkbox"> Also move their files to the Recycle Bin</label>
     <ul id="del-files" class="del-list files" hidden></ul>
-    <p class="hint">Source and reference images are never deleted. Without the box ticked, every file stays on disk and can be imported again.</p>
-    <div class="dlg-foot"><button value="cancel" type="submit">Cancel</button><button value="ok" class="danger" type="submit">Delete</button></div>
+    <p class="hint">With the box cleared, files stay on disk and can be imported again. The Recycle Bin list excludes files used by other entries and reference images.</p>
+    <p id="del-status" class="hint" role="status" hidden></p>
+    <div class="dlg-foot"><button id="del-cancel" value="cancel" type="submit" autofocus>Cancel</button><button id="del-confirm" value="ok" class="danger" type="submit">Delete</button></div>
   </form>
 </dialog>
 

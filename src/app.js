@@ -15,9 +15,9 @@
   let modlyRunning = false;
   let modlyContext = null;
   let thumbPriority = null;
-  let selectingSeries = false;
+  let selectingAssets = false;
   let assigningSeries = false;
-  const seriesSelection = new Set();
+  const assetSelection = new Set();
 
   function el(tag, props = {}, ...children) {
     const n = document.createElement(tag);
@@ -116,7 +116,7 @@
       }
       return true;
     });
-    if (!selectingSeries) {
+    if (!selectingAssets) {
       const baseGroups = new Set(lib.assets.filter((a) => a.group && !a.rigged).map((a) => a.group));
       const rigGroups = new Set(lib.assets.filter((a) => a.rigged && baseGroups.has(a.group)).map((a) => a.group));
       const grouped = $("group-toggle").checked;
@@ -435,14 +435,14 @@
     const src = thumbUrl(a);
     const d = decision(a);
     const sub = a.kind === "model" ? (a.triangles ? fmt.format(a.triangles) + " tris · " : "") + cats(a).join(", ") : cats(a).join(", ") + " · " + Object.keys(a.maps || {}).length + " maps";
-    const node = el("button", { class: "card", type: "button", "aria-selected": String(!selectingSeries && a.id === state.selected),
-      "aria-pressed": selectingSeries ? String(seriesSelection.has(a.id)) : undefined, dataset: { id: a.id },
+    const node = el("button", { class: "card", type: "button", "aria-selected": String(!selectingAssets && a.id === state.selected),
+      "aria-pressed": selectingAssets ? String(assetSelection.has(a.id)) : undefined, dataset: { id: a.id },
       onclick: (event) => {
-        if (!selectingSeries) return select(a.id);
-        if (seriesSelection.has(a.id)) seriesSelection.delete(a.id);
-        else seriesSelection.add(a.id);
-        event.currentTarget.setAttribute("aria-pressed", String(seriesSelection.has(a.id)));
-        renderSeriesBar();
+        if (!selectingAssets) return select(a.id);
+        if (assetSelection.has(a.id)) assetSelection.delete(a.id);
+        else assetSelection.add(a.id);
+        event.currentTarget.setAttribute("aria-pressed", String(assetSelection.has(a.id)));
+        renderSelectionBar();
       } },
       el("div", { class: "thumb " + a.kind },
         src ? el("img", { src, alt: "", loading: "lazy", decoding: "async" }) : el("span", { class: "ph" }, a.kind === "model" ? "rendering…" : "loading…"),
@@ -456,7 +456,7 @@
     const showRequests = state.view === "requests";
     $("grid-wrap").hidden = showRequests;
     $("requests-view").hidden = !showRequests;
-    renderSeriesBar();
+    renderSelectionBar();
     if (showRequests) { renderRequests(); $("count").textContent = ""; return; }
     const list = results();
     $("count").textContent = fmt.format(list.length);
@@ -469,19 +469,21 @@
       : "The library is empty. Use + Import to add a folder of models or textures.");
   }
 
-  function renderSeriesBar() {
-    $("series-bar").hidden = state.view === "requests";
-    $("series-select").setAttribute("aria-pressed", String(selectingSeries));
-    $("series-select").textContent = selectingSeries ? "Done selecting" : "Select assets";
-    $("series-select-all").hidden = !selectingSeries;
-    $("series-assign").hidden = !selectingSeries;
-    $("series-assign").disabled = !seriesSelection.size;
-    $("series-count").hidden = !selectingSeries;
-    $("series-count").textContent = fmt.format(seriesSelection.size) + " selected";
+  function renderSelectionBar() {
+    $("selection-bar").hidden = state.view === "requests";
+    $("select-assets").setAttribute("aria-pressed", String(selectingAssets));
+    $("select-assets").textContent = selectingAssets ? "Done selecting" : "Select assets";
+    $("select-results").hidden = !selectingAssets;
+    $("series-assign").hidden = !selectingAssets;
+    $("series-assign").disabled = !assetSelection.size;
+    $("delete-selected").hidden = !selectingAssets;
+    $("delete-selected").disabled = !assetSelection.size;
+    $("selection-count").hidden = !selectingAssets;
+    $("selection-count").textContent = fmt.format(assetSelection.size) + " selected";
   }
 
   function openSeries() {
-    const assets = lib.assets.filter((a) => seriesSelection.has(a.id));
+    const assets = lib.assets.filter((a) => assetSelection.has(a.id));
     if (!assets.length) return;
     const project = assets[0].project;
     if (assets.some((a) => a.project !== project)) {
@@ -499,6 +501,100 @@
     return result.asset_set
       ? "Organized " + result.assets.length + " assets in " + result.folder
       : "Cleared the asset series and reorganized the files.";
+  }
+
+  function variantName(a) {
+    return a.rigged ? a.name.replace(/\s+\(?rigged\)?$/i, "") + " (Rigged)" : a.name;
+  }
+
+  function deleteSelected() {
+    openDelete(lib.assets.filter((a) => assetSelection.has(a.id)));
+  }
+
+  function openDelete(selected, allowWholeGroup = false) {
+    const dlg = $("dlg-delete");
+    if (!selected.length || dlg.open) return;
+    const members = allowWholeGroup && selected.length === 1 ? groupOf(selected[0]) : [];
+    const scope = $("del-scope"), status = $("del-status"), confirm = $("del-confirm");
+    const trash = $("del-trash"), list = $("del-files");
+    let targets = selected, files = [], ticket = 0, deleting = false;
+
+    function draw() {
+      const preview = ++ticket;
+      files = [];
+      $("del-list").replaceChildren(...targets.map((a) => el("li", {}, variantName(a) + " · " + base(a.file))));
+      confirm.textContent = targets.length === 1 ? "Delete entry" : "Delete " + targets.length + " entries";
+      confirm.disabled = trash.checked;
+      list.hidden = !trash.checked;
+      list.replaceChildren();
+      status.hidden = !trash.checked;
+      status.textContent = trash.checked ? "Checking files…" : "";
+      if (!trash.checked) return;
+      api.previewDeleteAssets(targets.map((a) => a.id)).then((result) => {
+        if (!dlg.open || preview !== ticket) return;
+        files = result;
+        list.replaceChildren(...files.map((file) => el("li", {}, file)));
+        status.hidden = !!files.length;
+        status.textContent = files.length ? "" : "No files can be moved to the Recycle Bin.";
+        confirm.disabled = false;
+      }).catch((error) => {
+        if (dlg.open && preview === ticket) status.textContent = error.message;
+      });
+    }
+
+    scope.hidden = members.length < 2;
+    scope.replaceChildren(...(members.length < 2 ? [] : [
+      el("label", {}, el("input", { type: "radio", name: "del-scope", checked: true,
+        onchange: () => { targets = selected; draw(); } }), "Only " + variantName(selected[0])),
+      el("label", {}, el("input", { type: "radio", name: "del-scope",
+        onchange: () => { targets = members; draw(); } }), "All " + members.length + " linked variants"),
+    ]));
+    trash.checked = false;
+    trash.disabled = false;
+    trash.onchange = draw;
+    $("del-cancel").disabled = false;
+    dlg.addEventListener("close", () => { ticket++; }, { once: true });
+    dlg.oncancel = (event) => { if (deleting) event.preventDefault(); };
+    $("delete-form").onsubmit = async (event) => {
+      event.preventDefault();
+      if (deleting) return;
+      if (event.submitter === $("del-cancel")) { dlg.close(); return; }
+      if (confirm.disabled) return;
+      deleting = true;
+      confirm.disabled = trash.disabled = $("del-cancel").disabled = true;
+      scope.querySelectorAll("input").forEach((input) => { input.disabled = true; });
+      status.hidden = false;
+      status.textContent = "Removing catalog entries…";
+      try {
+        const active = selectedAsset();
+        const alternatives = active?.group ? groupOf(active).filter((a) => a.id !== active.id).map((a) => a.id) : [];
+        const result = await api.deleteAssets(targets.map((a) => a.id), trash.checked ? files : []);
+        for (const id of result.removed) assetSelection.delete(id);
+        if (result.removed.includes(state.selected)) {
+          state.selected = null;
+          state.media = null;
+        }
+        if (!assetSelection.size) selectingAssets = false;
+        dlg.close();
+        await reload();
+        if (!state.selected) {
+          const survivor = alternatives.find((id) => lib.assets.some((a) => a.id === id));
+          if (survivor) select(survivor);
+        }
+        let message = "Removed " + result.removed.length + (result.removed.length === 1 ? " catalog entry." : " catalog entries.");
+        if (result.trashed.length) message += " Moved " + result.trashed.length + " files to the Recycle Bin.";
+        if (result.failed.length) message += " Could not recycle " + result.failed.length + " files. " + result.failed[0].error;
+        say(message);
+      } catch (error) {
+        if (dlg.open) {
+          status.textContent = error.message;
+          confirm.disabled = trash.disabled = $("del-cancel").disabled = false;
+          scope.querySelectorAll("input").forEach((input) => { input.disabled = false; });
+        } else say(error.message);
+      } finally { deleting = false; }
+    };
+    dlg.showModal();
+    draw();
   }
 
   function renderRequests() {
@@ -538,6 +634,7 @@
     $("insp-kind").className = "kind-badge " + a.kind;
     $("act-clean").hidden = !(a.kind === "model" && /\.glb$/i.test(a.file));
     $("act-regenerate-modly").hidden = $("act-refresh-thumbnail").hidden = a.kind !== "model";
+    $("act-delete").textContent = a.group ? "Delete this variant…" : "Delete asset…";
     if (document.activeElement !== $("insp-name")) $("insp-name").value = a.name;
     if (document.activeElement !== $("insp-set")) $("insp-set").value = a.asset_set || "";
     $("set-names").replaceChildren(...setChoices(a.project));
@@ -592,12 +689,15 @@
     const others = members.filter((x) => x.id !== a.id);
     $("variants-label").textContent = others.length ? "Variants of the same model (" + members.length + ")" : "Variants of the same model";
     $("act-unlink").hidden = !a.group;
-    $("variants").replaceChildren(...(others.length ? members.map((x) => el("button", { type: "button", class: "variant" + (x.id === a.id ? " current" : ""),
-      onclick: () => { if (x.id !== a.id) select(x.id); } },
-      thumbUrl(x) ? el("img", { src: thumbUrl(x), alt: "" }) : el("span", { class: "ph" }),
-      el("span", {}, el("span", { class: "v-name" }, x.rigged ? x.name.replace(/\s+\(?rigged\)?$/i, "") + " (Rigged)" : x.name),
-        el("span", { class: "v-sub" }, (x.triangles ? fmt.format(x.triangles) + " tris · " : "") + base(x.file) + " · " + x.folder)),
-      el("span", { class: "v-dec" }, approvedSibling(x) ? "Variant of approved" : DECISION_LABEL[decision(x)])))
+    $("variants").replaceChildren(...(others.length ? members.map((x) => el("div", { class: "variant-row" },
+      el("button", { type: "button", class: "variant" + (x.id === a.id ? " current" : ""),
+        onclick: () => { if (x.id !== a.id) select(x.id); } },
+        thumbUrl(x) ? el("img", { src: thumbUrl(x), alt: "" }) : el("span", { class: "ph" }),
+        el("span", {}, el("span", { class: "v-name" }, variantName(x)),
+          el("span", { class: "v-sub" }, (x.triangles ? fmt.format(x.triangles) + " tris · " : "") + base(x.file) + " · " + x.folder)),
+        el("span", { class: "v-dec" }, approvedSibling(x) ? "Variant of approved" : DECISION_LABEL[decision(x)])),
+      el("button", { type: "button", class: "small quiet", "aria-label": "Delete variant " + variantName(x) + ", " + base(x.file),
+        onclick: () => openDelete([x]) }, "Delete…")))
       : [el("p", { class: "hint" }, "Not linked. Use “+ Link variant” to connect other versions of this " + a.kind + ".")]));
     const sib = approvedSibling(a);
     if (sib) $("variants").prepend(el("p", { class: "hint variant-settled" }, "“" + sib.name + "” in this group is approved, so this variant needs no review of its own. It stays out of Unapproved."));
@@ -1150,16 +1250,17 @@
     });
     $("btn-export").addEventListener("click", async () => { const p = await call(api.exportLibrary); if (p) say("Exported to " + p); });
     $("query").addEventListener("input", () => { state.limit = PAGE; renderGrid(); });
-    $("series-select").addEventListener("click", () => {
-      selectingSeries = !selectingSeries;
-      if (!selectingSeries) seriesSelection.clear();
+    $("select-assets").addEventListener("click", () => {
+      selectingAssets = !selectingAssets;
+      if (!selectingAssets) assetSelection.clear();
       renderGrid();
     });
-    $("series-select-all").addEventListener("click", () => {
-      for (const asset of results()) seriesSelection.add(asset.id);
+    $("select-results").addEventListener("click", () => {
+      for (const asset of results()) assetSelection.add(asset.id);
       renderGrid();
     });
     $("series-assign").addEventListener("click", openSeries);
+    $("delete-selected").addEventListener("click", deleteSelected);
     $("series-cancel").addEventListener("click", () => $("dlg-series").close());
     $("dlg-series").addEventListener("cancel", (event) => { if (assigningSeries) event.preventDefault(); });
     $("series-form").addEventListener("submit", async (event) => {
@@ -1171,10 +1272,10 @@
       $("series-cancel").disabled = true;
       $("series-status").textContent = "Organizing files…";
       try {
-        const result = await api.assignAssetSet([...seriesSelection], name);
+        const result = await api.assignAssetSet([...assetSelection], name);
         $("dlg-series").close();
-        selectingSeries = false;
-        seriesSelection.clear();
+        selectingAssets = false;
+        assetSelection.clear();
         await reload();
         $("query").value = "";
         setFilter({ project: result.project, assetSet: result.asset_set });
@@ -1262,38 +1363,16 @@
       } catch { /* call already reports the error */ }
     });
     $("act-delete").addEventListener("click", () => {
-      const a = selectedAsset(); if (!a) return;
-      const members = groupOf(a);
-      let whole = false;
-      const filesOf = (x) => [...new Set([x.file, ...(x.kind === "texture" ? Object.values(x.maps || {}) : [])])];
-      const draw = () => {
-        const targets = whole ? members : [a];
-        $("del-list").replaceChildren(...targets.map((x) => el("li", {}, x.name + " — " + (x.kind === "model" ? "model " + base(x.file) : "texture set, " + Object.keys(x.maps || {}).length + " maps"))));
-        $("del-files").replaceChildren(...targets.flatMap(filesOf).map((f) => el("li", {}, f)));
-        $("del-files").hidden = !$("del-trash").checked;
-      };
-      $("del-scope").replaceChildren(...(members.length > 1 ? [
-        el("label", {}, el("input", { type: "radio", name: "del-scope", checked: true, onchange: () => { whole = false; draw(); } }), "Only this variant (" + a.name + ")"),
-        el("label", {}, el("input", { type: "radio", name: "del-scope", onchange: () => { whole = true; draw(); } }), "All " + members.length + " linked variants of this model"),
-      ] : [el("p", { class: "hint" }, "Only this " + (a.kind === "model" ? "model" : "texture set") + " is removed. Nothing else is linked to it.")]));
-      $("del-trash").checked = false;
-      $("del-trash").onchange = draw;
-      draw();
-      const dlg = $("dlg-delete");
-      dlg.returnValue = "";
-      dlg.showModal();
-      dlg.onclose = async () => {
-        if (dlg.returnValue !== "ok") return;
-        const r = await call(api.deleteAsset, a.id, { trashFiles: $("del-trash").checked, wholeGroup: whole });
-        state.selected = null;
-        say("Removed " + r.removed.length + " catalog entr" + (r.removed.length === 1 ? "y" : "ies") +
-          (r.trashed.length ? "; " + r.trashed.length + " file(s) moved to the Recycle Bin." : "; files kept on disk."));
-        await reload();
-      };
+      const a = selectedAsset();
+      if (a) openDelete([a], true);
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "/" && !e.target.closest("input, textarea")) { e.preventDefault(); $("query").focus(); }
-      if (e.key === "Delete" && state.selected && !e.target.closest("input, textarea, select")) $("act-delete").click();
+      if (e.defaultPrevented || document.querySelector("dialog[open]") || e.target.closest("input, textarea, select, [contenteditable=true]")) return;
+      if (e.key === "/") { e.preventDefault(); $("query").focus(); }
+      if (e.key === "Delete" && state.view !== "requests") {
+        if (selectingAssets) deleteSelected();
+        else if (state.selected) $("act-delete").click();
+      }
     });
     api.onGpuLost((reason) => showGpuBanner("graphics process " + (reason || "stopped")));
     api.onLibraryChanged(async (by) => {
@@ -1395,6 +1474,8 @@
   }
 
   function renderAll() {
+    const listed = new Set(lib.assets.map((a) => a.id));
+    for (const id of assetSelection) if (!listed.has(id)) assetSelection.delete(id);
     renderSidebar();
     renderChips();
     renderGrid();

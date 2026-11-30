@@ -407,6 +407,12 @@ function importFolder(lib, root, { kind = "model", project, by = "app", refresh 
     const sidecars = new Map();
     for (const file of walk(root, MODEL_EXT)) {
       if (known.has(file.toLowerCase())) { skipped.push(file); continue; }
+      const suppressed = lib.refresh_excluded?.[fileKey(file)];
+      if (suppressed) {
+        const current = fileInfo(file);
+        if (refresh && current.size === suppressed.size && current.mtime === suppressed.mtime) { skipped.push(file); continue; }
+        delete lib.refresh_excluded[fileKey(file)];
+      }
       const dir = path.dirname(file);
       if (!sidecars.has(dir)) sidecars.set(dir, readSidecars(dir));
       const stem = path.basename(file, path.extname(file));
@@ -1305,23 +1311,74 @@ function ownedFiles(a) {
   return [...files];
 }
 
+function fileKey(file) {
+  return path.resolve(file).toLowerCase();
+}
+
+function fileStat(file) {
+  try {
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    return stat?.isFile() ? stat : null;
+  } catch {
+    return null;
+  }
+}
+
+function deletionTargets(lib, ids) {
+  if (!Array.isArray(ids) || !ids.length) throw new Error("Select at least one asset to delete.");
+  return [...new Set(ids)].map((id) => findAsset(lib, id));
+}
+
+function recyclableFiles(lib, targets) {
+  const selected = new Set(targets.map((a) => a.id));
+  const candidates = new Map(targets.flatMap(ownedFiles).map((file) => [fileKey(file), file]));
+  const hasImages = [...candidates.values()].some((file) => IMAGE_EXT.has(path.extname(file).toLowerCase()));
+  for (const a of lib.assets) {
+    if (!selected.has(a.id)) {
+      const used = [...ownedFiles(a), ...Object.values(a.texture_files || {}), ...(a.versions || []).map((v) => v.file)];
+      for (const file of used.filter(Boolean)) candidates.delete(fileKey(file));
+    }
+    if (hasImages) {
+      const references = [a.source?.image, ...referencesFor(a), ...(a.versions || []).flatMap((v) =>
+        [v.source?.image, ...(v.source?.references || [])])];
+      for (const file of references.filter(Boolean)) candidates.delete(fileKey(file));
+    }
+  }
+  return [...candidates.values()].filter(fileStat);
+}
+
+function previewDeleteAssets(lib, ids) {
+  return recyclableFiles(lib, deletionTargets(lib, ids));
+}
+
+function deleteAssets(lib, ids) {
+  const removed = deletionTargets(lib, ids);
+  const keys = new Set(removed.map((a) => a.id));
+  const groups = new Set(removed.map((a) => a.group).filter(Boolean));
+  lib.assets = lib.assets.filter((a) => !keys.has(a.id));
+  const time = new Date().toISOString();
+  lib.deleted = [...(lib.deleted || []), ...removed.map((r) => ({ id: r.id, name: r.name, file: r.file, deleted: time }))].slice(-200);
+  for (const a of removed) if (a.kind === "model") {
+    const files = new Set([...ownedFiles(a), ...(a.versions || []).map((v) => v.file)]);
+    for (const file of files) {
+      const stat = file && fileStat(file);
+      if (stat) (lib.refresh_excluded ??= {})[fileKey(file)] = { size: stat.size, mtime: stat.mtime.toISOString() };
+    }
+  }
+  for (const group of groups) {
+    const rest = lib.assets.filter((a) => a.group === group);
+    if (rest.length === 1) delete rest[0].group;
+  }
+  return removed;
+}
+
 /**
  * Remove catalog entries. wholeGroup=false removes just this one model/texture set;
  * wholeGroup=true removes every variant linked to it. Returns the removed records.
  */
 function deleteAsset(lib, id, { wholeGroup = false } = {}) {
   const a = findAsset(lib, id);
-  const ids = new Set(wholeGroup && a.group ? groupMembers(lib, a).map((x) => x.id) : [id]);
-  const removed = lib.assets.filter((x) => ids.has(x.id));
-  lib.assets = lib.assets.filter((x) => !ids.has(x.id));
-  lib.deleted = (lib.deleted || []).slice(-199);
-  for (const r of removed) lib.deleted.push({ id: r.id, name: r.name, file: r.file, deleted: new Date().toISOString() });
-  // A group left with a single member is no longer a group.
-  if (a.group) {
-    const rest = lib.assets.filter((x) => x.group === a.group);
-    if (rest.length === 1) delete rest[0].group;
-  }
-  return removed;
+  return deleteAssets(lib, wholeGroup ? groupMembers(lib, a).map((member) => member.id) : [id]);
 }
 
 // ── Variant groups: the same model in several versions (e.g. TripoSG and TRELLIS, raw and reduced) ──
@@ -1647,5 +1704,6 @@ module.exports = {
   slugify, normTag, autoTags, classifyModel, classifyTexture, measureGlb, splitMap,
   importFolder, importTextureLibrary, addAsset, replaceFile, setCategory, editTags, setReview, updateAsset,
   assetSet, listAssetSets, registerAsset, assignAssetSet, refreshModel, refreshSources, refreshRiggedVariants,
+  deleteAssets, previewDeleteAssets,
   libraryRoot, planOrganize, organizeLibrary, undoOrganize, imageSize, imageFileSize, rewriteGlbImages, relinkMoved, locateSource, resolveMoved, missingCount, listSources, setSourceEnabled, isVisible, visibleAssets, removeSource, clearLibrary, classifyModels, normalizeCategories, findDuplicates, resolveDuplicate, identicalFiles, editCategories, deleteAsset, ownedFiles, groupMembers, linkAssets, unlinkAsset, autoGroup, referencesFor, restoreVersion, findAsset, search, summary, needsFix, tagCounts, createRequest, updateRequest, completeRequest,
 };

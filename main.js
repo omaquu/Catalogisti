@@ -253,18 +253,27 @@ app.whenReady().then(() => {
   handle("asset:categories", (id, add, remove) => mutate((lib) => store.editCategories(lib, id, add, remove)));
   handle("asset:resolveDuplicate", (id, into, action) => mutate((lib) => store.resolveDuplicate(lib, id, into, action)));
   handle("asset:review", (id, review) => mutate((lib) => store.setReview(lib, id, review, "owner")));
-  handle("asset:delete", async (id, { trashFiles = false, wholeGroup = false } = {}) => {
-    const removed = mutate((lib) => store.deleteAsset(lib, id, { wholeGroup }));
-    // Files still used by another catalog entry are never trashed; source images are never touched.
-    const stillUsed = new Set(store.load().assets.flatMap(store.ownedFiles).map((f) => f.toLowerCase()));
-    const trashed = [];
-    for (const r of removed) {
-      if (trashFiles) for (const f of store.ownedFiles(r)) {
-        if (!stillUsed.has(f.toLowerCase()) && fs.existsSync(f)) { await shell.trashItem(f); trashed.push(f); }
+  handle("asset:deletePreview", (ids) => store.previewDeleteAssets(store.load(), ids));
+  handle("asset:deleteMany", async (ids, confirmedFiles = []) => {
+    const { removed, files } = mutate((lib) => {
+      const approved = new Set(confirmedFiles);
+      const files = approved.size ? store.previewDeleteAssets(lib, ids).filter((file) => approved.has(file)) : [];
+      return { files, removed: store.deleteAssets(lib, ids) };
+    });
+    const trashed = [], failed = [];
+    for (const file of files) {
+      if (!fs.existsSync(file)) continue;
+      try {
+        await shell.trashItem(file);
+        trashed.push(file);
+      } catch (error) {
+        failed.push({ file, error: error.message });
       }
-      if (r.thumbnail) fs.rmSync(path.join(store.dataDir(), r.thumbnail), { force: true });
     }
-    return { removed: removed.map((r) => r.id), trashed };
+    for (const asset of removed) if (asset.thumbnail) {
+      try { fs.rmSync(path.join(store.thumbsDir(), path.basename(asset.thumbnail)), { force: true }); } catch { /* preview cache */ }
+    }
+    return { removed: removed.map((asset) => asset.id), trashed, failed };
   });
   handle("asset:link", (ids) => mutate((lib) => store.linkAssets(lib, ids).map((a) => a.id)));
   handle("asset:unlink", (id) => mutate((lib) => store.unlinkAsset(lib, id)));

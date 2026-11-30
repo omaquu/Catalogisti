@@ -108,6 +108,37 @@ lib = store.load();
 assert.ok(!lib.assets.some((a) => a.id === helmet.id));
 assert.ok(fs.existsSync(fixed), "deleting from the catalog keeps the file");
 
+// Batch deletion uses exact IDs. The Recycle Bin preview protects shared paths and old versions.
+{
+  const batchDir = path.join(dir, "batch-delete");
+  fs.mkdirSync(batchDir);
+  const lib = store.emptyLibrary();
+  const paths = ["body.glb", "body_rigged.glb", "other.glb", "other_variant.glb"].map((name) => path.join(batchDir, name));
+  for (const file of paths) writeGlb(file);
+  const [base, rigged, other, otherVariant] = paths.map((file, i) =>
+    store.addAsset(lib, { file, name: "Batch " + i, project: "Batch" }));
+  store.linkAssets(lib, [base.id, rigged.id]);
+  store.linkAssets(lib, [other.id, otherVariant.id]);
+  const shared = path.join(batchDir, "common.png");
+  fs.writeFileSync(shared, "shared");
+  const texture = store.addAsset(lib, { file: shared, kind: "texture", project: "Batch" });
+  base.source = { image: shared };
+  otherVariant.versions = [{ file: other.file }];
+
+  assert.deepStrictEqual(store.previewDeleteAssets(lib, [rigged.id, texture.id, other.id]), [rigged.file]);
+  assert.throws(() => store.deleteAssets(lib, [rigged.id, "missing"]), /No asset/);
+  assert.equal(lib.assets.length, 5);
+  const removed = store.deleteAssets(lib, [rigged.id, other.id, rigged.id]);
+  assert.deepStrictEqual(removed.map((a) => a.id), [rigged.id, other.id]);
+  assert.ok(lib.assets.some((a) => a.id === base.id && !a.group));
+  assert.ok(lib.assets.some((a) => a.id === otherVariant.id && !a.group));
+  assert.ok(removed.every((a) => fs.existsSync(a.file)));
+
+  lib.projects.push({ path: batchDir, name: "Batch", kind: "model" });
+  assert.equal(store.refreshSources(lib).ids.length, 0);
+  assert.equal(store.importFolder(lib, batchDir, { project: "Batch" }).added, 1, "manual import can restore a retained file");
+}
+
 // Unticking a source hides its assets everywhere but keeps them and their reviews.
 {
   const one = store.load().assets.find((a) => a.file.startsWith(path.resolve(copyDir)) && !(a.locations || []).length);

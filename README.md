@@ -63,6 +63,10 @@ and let AI agents use the same library through an MCP server.
 - **Refresh sources** scans enabled imported model folders for new files and
   re-reads changed models. **Refresh thumbnail** redraws the selected model's
   card image from its current file.
+- **Delete assets** from the grid with **Select assets → Delete selected**,
+  or use the Delete button beside a specific linked variant. Files stay on
+  disk unless you choose the Recycle Bin. Refresh skips unchanged models
+  removed from the catalog. You can still import them yourself.
 - **Ready vs unapproved**: Models/Textures and the category tree list approved
   assets; everything else is under Unapproved. Filter models by triangle count.
 - **Tags**: hover a tag to delete it, `+` to add; typing suggests existing tags

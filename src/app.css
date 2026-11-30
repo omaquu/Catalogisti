@@ -145,8 +145,8 @@ dialog textarea, dialog input[type=number] { width: 100%; }
 #modly-mesh-name { min-width: 0; overflow-wrap: anywhere; }
 .modly-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
 .modly-fields:not([hidden]) { display: grid; gap: 8px; }
-.series-bar { display: flex; gap: 8px; align-items: center; padding: 0 12px 6px; }
-.series-bar[hidden] { display: none; }
+.selection-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 12px 6px; }
+.selection-bar[hidden] { display: none; }
 .card[aria-pressed="true"] { outline: 2px solid #4c8dff; outline-offset: -2px; }
 #modly-image-name { min-width: 0; overflow-wrap: anywhere; }
 #modly-status { overflow-wrap: anywhere; }
@@ -202,6 +202,8 @@ dialog.big[open] { display: flex; }
 button.small { font-size: 11px; padding: 2px 8px; }
 .variants { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 .variant { display: flex; align-items: center; gap: 8px; text-align: left; padding: 4px; }
+.variant-row { display: flex; align-items: center; gap: 6px; }
+.variant-row .variant { flex: 1; min-width: 0; }
 .variant img, .variant .ph { width: 40px; height: 40px; object-fit: contain; flex: none; background: #111216; border-radius: 4px; }
 .variant .v-name { font-size: 12px; } .variant .v-sub { font-size: 10.5px; color: var(--muted); display: block; }
 .variant .v-dec { margin-left: auto; font-size: 10px; color: var(--muted); }
