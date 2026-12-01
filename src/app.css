@@ -24,6 +24,12 @@ input, select, textarea { background: #111216; border: 1px solid var(--line); bo
 .brand small { margin-left: auto; color: var(--muted); font-size: 11px; }
 .import-row { display: flex; gap: 6px; padding: 0 12px 10px; }
 .import-row .primary { flex: 1; }
+.modly-job { margin: 0 12px 5px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); overflow-wrap: anywhere; }
+.modly-job strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modly-job p { margin: 2px 0 0; max-height: 6em; overflow-y: auto; }
+.modly-job progress, .modly-card-progress progress { display: block; width: 100%; height: 6px; accent-color: var(--accent); }
+.modly-job progress { margin: 4px 0; }
+.modly-job button { color: #a9c8ff; margin-top: 4px; }
 .menu { position: absolute; top: 86px; left: 12px; right: 12px; z-index: 30; background: var(--panel2); border: 1px solid #454b57; border-radius: 8px; padding: 4px; box-shadow: 0 12px 30px #000a; }
 .menu button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px; }
 .menu button:hover { background: #2d323b; }
@@ -73,12 +79,18 @@ button.tiny { font-size: 10px; letter-spacing: 0; text-transform: none; padding:
 #modly-library-folder { overflow-wrap: anywhere; }
 #modly-library-query { width: min(100%, 380px); }
 .modly-library-models { overflow: auto; padding: 12px 14px 30px; display: grid; gap: 6px; align-content: start; }
-.modly-library-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 12px; text-align: left; }
+.modly-library-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; grid-template-rows: 1fr 1fr; gap: 2px 12px; text-align: left; align-items: end; }
 .modly-library-row[aria-pressed="true"] { border-color: var(--accent); background: #26344f; }
-.modly-library-row > span:first-child, .modly-library-row > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.modly-library-row > small { grid-column: 1 / -1; }
+.modly-library-model-name, .modly-library-row > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modly-library-row > small { grid-column: 2 / -1; align-self: start; }
+.modly-library-thumb { grid-column: 1; grid-row: 1 / -1; display: grid; place-items: center; width: 52px; height: 52px; overflow: hidden; border-radius: 6px; background: var(--bg); color: var(--muted); font-size: 11px; }
+.modly-library-thumb img { width: 100%; height: 100%; object-fit: contain; }
 #modly-library-approval { display: grid; gap: 6px; }
 #modly-library-approve { margin-top: 6px; }
+.modly-library-source { display: flex; gap: 10px; align-items: flex-start; margin: 8px 0 12px; }
+.modly-library-source img { width: 58px; height: 58px; object-fit: contain; background: var(--bg); border-radius: 6px; }
+.modly-library-source p { margin: 2px 0 4px; overflow-wrap: anywhere; }
+.modly-library-source > div { min-width: 0; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--card), 1fr)); gap: 12px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer; display: flex; flex-direction: column; text-align: left; padding: 0; }
 .card:hover { border-color: #4a5160; }
@@ -87,6 +99,8 @@ button.tiny { font-size: 10px; letter-spacing: 0; text-transform: none; padding:
 .thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .thumb.texture img { object-fit: cover; }
 .thumb .ph { color: var(--subtle); font-size: 11px; }
+.modly-card-progress { position: absolute; inset: auto 0 0; padding: 5px 7px; background: #10131bd9; }
+.modly-pending-card { cursor: default; }
 .badge { position: absolute; top: 6px; left: 6px; font-size: 10px; padding: 1px 6px; border-radius: 8px; background: #000a; }
 .badge.approved { color: var(--good); } .badge.needs_fix, .badge.regenerate { color: var(--warn); } .badge.remove { color: var(--bad); }
 .card-body { padding: 7px 9px 9px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -171,7 +185,6 @@ dialog textarea, dialog input[type=number] { width: 100%; }
 .card[aria-pressed="true"] { outline: 2px solid #4c8dff; outline-offset: -2px; }
 #modly-image-name { min-width: 0; overflow-wrap: anywhere; }
 #modly-status { overflow-wrap: anywhere; }
-#modly-progress { width: 100%; accent-color: var(--accent); }
 .dlg-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .hint { color: var(--muted); font-size: 11.5px; }
 pre { background: #0f1013; border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow: auto; font: 11.5px/1.5 Consolas, monospace; max-height: 260px; }

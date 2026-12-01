@@ -65,10 +65,15 @@ and let AI agents use the same library through an MCP server.
   model has a known changed source copy, refresh updates the managed GLB and
   keeps its previous version. **Refresh thumbnail** redraws the selected
   model's card image from its current file.
-- **Modly Library** previews GLBs from a folder you choose. **Approve and add
-  to Catalogisti** copies just the selected model to the destination project
-  and marks it approved. The originals stay in Modly. The regular source
-  refresh skips this review folder.
+- **Modly Library** shows the source image for each GLB when it can find one
+  in Modly's history or output folder. Other rows render a model thumbnail as
+  they come into view. Enter a name, tags and destination when you approve a
+  model. Catalogisti copies the GLB with the chosen filename, keeps its
+  embedded textures, and saves the source image alongside it. Use **Choose
+  image…** to attach a reference yourself. The originals stay in Modly.
+- **Modly MCP** runs in the background after you start a generation. The
+  model card and sidebar show its progress while you browse. Open the finished
+  model from the sidebar or retry a failed run with the previous settings.
 - **Delete assets** from the grid with **Select assets → Delete selected**,
   or use the Delete button beside a specific linked variant. Files stay on
   disk unless you choose the Recycle Bin. Refresh skips unchanged models

@@ -239,22 +239,43 @@ async function test() {
     fs.mkdirSync(queue, { recursive: true });
     const poster = fixture(queue, "poster.glb", 1000);
     const keepWaiting = fixture(queue, "wait.glb", 1500);
+    const images = path.join(reviewRoot, "Images");
+    fs.mkdirSync(images);
+    const source = path.join(images, "poster-original.png");
+    fs.writeFileSync(source, "original reference image");
+    fs.writeFileSync(path.join(reviewRoot, ".modly-run-history.json"), JSON.stringify({ runs: [
+      { id: "poster-texture", status: "done", output_path: "Modly Workflows/poster.glb", inputs: { image: "poster-original.png" } },
+      { id: "wait-optimize", status: "done", output_path: "Modly Workflows/wait.glb", inputs: { mesh: "Modly Workflows/earlier.glb" } },
+      { id: "wait-generate", status: "done", output_path: "Modly Workflows/earlier.glb", inputs: { image: source } },
+    ] }));
     store.setDataDir(path.join(dir, "review-data"));
     const intake = store.emptyLibrary();
     intake.settings = { library_root: reviewRoot, modly_library: queue };
     intake.projects.push({ name: "Mindflower", path: reviewRoot, kind: "model" });
     intake.projects.push({ name: "Old Modly source", path: queue, kind: "model" });
     store.save(intake);
-    assert.equal(store.listModlyModels(intake).models.length, 2);
+    const listed = store.listModlyModels(intake).models;
+    assert.equal(listed.length, 2);
+    assert.ok(listed.every((model) => model.source_image === source && model.source_image_stamp));
     assert.equal(store.refreshSources(intake).ids.length, 0, "parent and overlapping imported folders skip the review folder");
     assert.equal(store.search(intake).total, 0);
     assert.throws(() => store.inspectModlyModel(intake, teal), /outside the Modly Library/);
     const inspected = store.inspectModlyModel(intake, poster);
-    const approval = { ...inspected, name: "Poster Frame", project: "Mindflower", asset_set: "Market Props" };
+    assert.deepEqual(inspected.source_images, [source]);
+    assert.deepEqual(store.inspectModlyModel(intake, keepWaiting).run_ids, ["wait-optimize", "wait-generate"]);
+    const approval = { ...inspected, name: "Poster Frame Ä", project: "Mindflower", asset_set: "Market Props", tags: ["Paper", "Print Shop"] };
     assert.throws(() => store.approveModlyModel({ ...approval, size: 0 }), /changed/);
     const promoted = store.approveModlyModel(approval);
     assert.equal(promoted.review, "approved");
-    assert.equal(path.dirname(promoted.file), path.join(reviewRoot, "Mindflower", "Sets", "Market Props", "Models"));
+    const market = path.join(reviewRoot, "Mindflower", "Sets", "Market Props");
+    assert.equal(promoted.file, path.join(market, "Models", "Poster Frame Ä.glb"));
+    assert.ok(promoted.tags.includes("paper") && promoted.tags.includes("print-shop"));
+    assert.deepEqual(fs.readFileSync(promoted.file), fs.readFileSync(poster));
+    const colorMap = path.join(market, "Textures", "Poster Frame Ä", "base_color.png");
+    assert.equal(fs.readFileSync(colorMap, "utf8"), "maps");
+    const promotedAsset = store.findAsset(store.load(), promoted.id);
+    assert.equal(promotedAsset.source.image, path.join(market, "Models", "Poster Frame Ä_sources", path.basename(source)));
+    assert.deepEqual(fs.readFileSync(promotedAsset.source.image), fs.readFileSync(source));
     assert.ok(fs.existsSync(poster) && fs.existsSync(keepWaiting) && fs.existsSync(promoted.file));
     assert.equal(store.search(store.load()).total, 1);
     assert.deepEqual(store.listModlyModels(store.load()).models.map((m) => m.file), [keepWaiting]);
@@ -265,6 +286,18 @@ async function test() {
     const refreshedIntake = store.load();
     assert.deepEqual(store.refreshSources(refreshedIntake).updated, []);
     assert.equal(store.search(refreshedIntake).total, 1, "a new intake revision must not enter the main catalog via refresh");
+
+    const manualImage = path.join(images, "chosen-front.png");
+    fs.writeFileSync(manualImage, "manually chosen image");
+    const manualApproval = { ...store.inspectModlyModel(refreshedIntake, keepWaiting), name: "Shop Table", project: "Mindflower", category: "Furniture" };
+    assert.throws(() => store.approveModlyModel({ ...manualApproval, source_image: path.join(images, "missing.png") }), /source image/);
+    const manual = store.approveModlyModel({ ...manualApproval, source_image: manualImage });
+    const table = path.join(reviewRoot, "Mindflower", "Assets", "Furniture", "Shop Table", "Models");
+    assert.equal(manual.file, path.join(table, "Shop Table.glb"));
+    const manualSource = store.findAsset(store.load(), manual.id).source;
+    assert.equal(manualSource.image, path.join(table, "Shop Table_sources", path.basename(manualImage)));
+    assert.deepEqual(fs.readFileSync(manualSource.image), fs.readFileSync(manualImage));
+    assert.ok(manualSource.references.some((reference) => path.basename(reference) === path.basename(source)));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -12,6 +12,7 @@ const path = require("path");
 const os = require("os");
 const crypto = require("crypto");
 const embeddedMaps = require("./embedded-maps");
+const { createReferenceLookup } = require("./modly-reference");
 
 const SCHEMA = 2;
 
@@ -602,17 +603,37 @@ function knownModlyModels(lib) {
     approved.get(fileKey(file))?.some((a) => a.file_stamp === file_stamp);
 }
 
+function modlyReferenceLookup(lib) {
+  const recorded = lib.assets.flatMap((asset) => [asset.source?.image, ...(asset.source?.references || [])]).filter(Boolean);
+  const lookup = createReferenceLookup(recorded);
+  const sidecars = new Map();
+  return (file) => {
+    const dir = path.dirname(file);
+    if (!sidecars.has(dir)) sidecars.set(dir, readSidecars(dir));
+    const stem = path.basename(file, path.extname(file)).toLowerCase();
+    const reference = lookup(file, sidecars.get(dir).get(stem) || {});
+    if (!reference.files.length && !reference.expected) reference.files = referencesFor({ kind: "model", file });
+    return reference;
+  };
+}
+
 function listModlyModels(lib) {
   const root = lib.settings?.modly_library || null;
   if (!root) return { root, models: [] };
   if (!fs.existsSync(root)) return { root, missing: true, models: [] };
   const known = knownModlyModels(lib);
+  const findReference = modlyReferenceLookup(lib);
   const models = [];
   for (const file of walk(root, new Set([".glb"]))) {
     const stat = fileStat(file);
     if (!stat) continue;
     const model = { file, name: prettyName(file), relative: path.relative(root, file), size: stat.size, mtime: stat.mtime.toISOString(), file_stamp: fileStamp(stat) };
-    if (!known(model)) models.push(model);
+    if (!known(model)) {
+      const sourceImage = findReference(file).files[0];
+      const sourceStat = sourceImage && fileStat(sourceImage);
+      if (sourceStat) Object.assign(model, { source_image: sourceImage, source_image_stamp: fileStamp(sourceStat) });
+      models.push(model);
+    }
   }
   models.sort((a, b) => b.mtime.localeCompare(a.mtime) || a.relative.localeCompare(b.relative));
   return { root, models };
@@ -622,8 +643,10 @@ function inspectModlyModel(lib, selected) {
   const file = modlyModelFile(lib, selected);
   const m = measureGlb(file);
   if (!m.triangles) throw new Error("Could not read a complete mesh from this GLB.");
+  const stem = path.basename(file, path.extname(file));
+  const reference = modlyReferenceLookup(lib)(file);
   return { file, ...fileInfo(file), triangles: m.triangles, images: m.images, textures: m.textures, rigged: m.rigged,
-    category: classifyModel(path.basename(file, ".glb")) };
+    category: classifyModel(stem), source_images: reference.files, expected_image: reference.expected, run_ids: reference.run_ids };
 }
 
 function approveModlyModel(options) {
@@ -634,8 +657,15 @@ function approveModlyModel(options) {
   const name = String(options.name || "").trim();
   const project = String(options.project || "").trim();
   if (!name || !project) throw new Error("Enter a model name and destination project.");
+  const chosen = options.source_image;
+  if (chosen && (!path.isAbsolute(chosen) || !IMAGE_EXT.has(path.extname(chosen).toLowerCase()) || !fileStat(chosen))) {
+    throw new Error("The selected source image could not be found.");
+  }
+  const image = chosen || model.source_images[0];
+  const refs = [...new Set([image, ...model.source_images].filter(Boolean))];
   return registerInto(lib, { file: model.file, name, project, category: options.category || model.category,
-    asset_set: options.asset_set, kind: "model", tool: "Modly Library" }, "owner", true, model);
+    asset_set: options.asset_set, kind: "model", tool: "Modly Library", tags: options.tags,
+    source_image: image, source_references: refs, run_ids: model.run_ids }, "owner", true, model);
 }
 
 /** Import tiling surface textures (walls, ground…) from a shared texture library catalog.json. */
@@ -1043,7 +1073,7 @@ function planOrganize(lib, { root = libraryRoot(lib), ids, setsOnly = false, ski
     }
   }
   function planFile(id, from, dir, copy, name) {
-    if (!exists(from) || samePath(path.dirname(from), dir)) return;
+    if (!exists(from) || (samePath(path.dirname(from), dir) && (!name || samePath(from, path.join(dir, name))))) return;
     const key = path.resolve(from).toLowerCase();
     const copyKey = key + "\0" + dir.toLowerCase();
     const prior = claimedMoves.get(key) || claimedCopies.get(copyKey);
@@ -1275,7 +1305,7 @@ function addAsset(lib, opts, by = "agent") {
     ...(kind === "model" ? { triangles: m.triangles || 0, embedded_images: m.images || 0, textures: m.textures || [], bounds: m.bounds || null,
       rigged: m.rigged ?? measureRig(file) } : { maps: { albedo: file, ...(opts.maps || {}) }, tiling: opts.tiling ?? true }),
     ...fileInfo(file),
-    source: cleanSource({ image: opts.source_image, prompt: opts.prompt, tool: opts.tool, run_ids: opts.run_ids, budget: opts.max_triangles }),
+    source: cleanSource({ image: opts.source_image, references: opts.source_references, prompt: opts.prompt, tool: opts.tool, run_ids: opts.run_ids, budget: opts.max_triangles }),
     versions: [], review: { decision: "unreviewed", flags: [], notes: opts.note || "", updated: null, by: null },
     created: now, updated: now, added_by: by,
   };
@@ -1289,6 +1319,7 @@ function addAsset(lib, opts, by = "agent") {
     const same = dup.matches.find((m) => {
       const other = findAsset(lib, m.id);
       if (opts.sameProjectOnly && other.project !== asset.project) return false;
+      if (opts.catalogFilename && !samePath(other.file, path.join(organizeTarget(asset, libraryRoot(lib)), opts.catalogFilename))) return false;
       return m.identical && ((!assetSet(asset) && !assetSet(other)) ||
         (asset.project === other.project && assetSet(asset).toLowerCase() === assetSet(other).toLowerCase()));
     });
@@ -1310,13 +1341,21 @@ function registerAsset(opts, by = "agent", generated = false) {
 }
 
 function registerInto(lib, opts, by, generated, intake) {
-  const added = addAsset(lib, { ...opts, sameProjectOnly: !!intake }, by);
+  const catalogFilename = intake ? safeName(opts.name.replace(/\.glb$/i, "")) + ".glb" : undefined;
+  const added = addAsset(lib, { ...opts, sameProjectOnly: !!intake, catalogFilename }, by);
   const asset = findAsset(lib, added.id);
   const previous = lib.organize_log;
   let log;
   try {
-    if (!added.merged_into_existing && (asset.kind === "model" || assetSet(asset))) {
-      const result = organizeLibrary(lib, { ids: [asset.id], modelName: generated ? slugify(asset.name) + ".glb" : undefined, keepOriginal: !!intake });
+    if (intake && added.merged_into_existing) {
+      const source = asset.source || {};
+      asset.source = cleanSource({ ...source, image: opts.source_image || source.image,
+        references: [...new Set([...(opts.source_references || []), source.image, ...(source.references || [])].filter(Boolean))],
+        run_ids: [...new Set([...(source.run_ids || []), ...(opts.run_ids || [])])] });
+    }
+    if (intake || (!added.merged_into_existing && (asset.kind === "model" || assetSet(asset)))) {
+      const modelName = catalogFilename || (generated ? slugify(asset.name) + ".glb" : undefined);
+      const result = organizeLibrary(lib, { ids: [asset.id], modelName, keepOriginal: !!intake });
       if (lib.organize_log !== previous) log = lib.organize_log;
       if (intake && result.skipped.length) throw new Error(result.skipped[0].reason);
     }

@@ -12,8 +12,8 @@
   const thumbFailed = new Set();
   let thumbBusy = false;
   let modlyImage = null;
-  let modlyRunning = false;
   let modlyContext = null;
+  let modlyJob = null;
   let thumbPriority = null;
   let selectingAssets = false;
   let ctrlSelection = false;
@@ -21,6 +21,11 @@
   let assigningSeries = false;
   const assetSelection = new Set();
   const modlyLibrary = { root: null, models: [], selected: null, details: null, limit: 150, ticket: 0, busy: false };
+  const modlyThumbnailCache = new Map();
+  const modlyThumbnailRows = new WeakMap();
+  const modlyThumbnailQueue = new Set();
+  let modlyThumbnailObserver;
+  let renderingModlyThumbnail = false;
 
   function el(tag, props = {}, ...children) {
     const n = document.createElement(tag);
@@ -342,7 +347,7 @@
   function openModly({ mode = "generate", asset = selectedAsset(), image = null } = {}) {
     const current = asset;
     const dlg = $("dlg-modly");
-    if (dlg.open || modlyRunning) return;
+    if (dlg.open || modlyJob?.status === "running") return;
     const existing = mode !== "generate";
     const retexture = mode === "retexture";
     const context = { mode, assetId: existing ? current.id : undefined };
@@ -369,7 +374,6 @@
     $("modly-name").value = image && current?.kind === "texture" ? current.name : "";
     $("modly-target").value = current?.source?.budget || (mode === "regenerate" ? Math.max(100, Math.min(current.triangles || 8000, 1000000)) : 8000);
     $("modly-status").textContent = "";
-    $("modly-progress").hidden = true;
     pickModlyImage(supportedImage(image) ? image : null);
     dlg.showModal();
     if (!modlyImage && current?.kind === "model") api.references(current.id).then((refs) => {
@@ -379,33 +383,79 @@
 
   async function generateWithModly(event) {
     event.preventDefault();
-    if (!modlyImage || modlyRunning) return;
+    if (!modlyImage || modlyJob?.status === "running") return;
     const options = {
       ...modlyContext,
-      image: modlyImage, name: $("modly-name").value, project: $("modly-project").value,
-      asset_set: $("modly-set").value, category: $("modly-category").value, target: $("modly-target").valueAsNumber,
+      image: modlyImage, name: $("modly-name").value.trim(), project: $("modly-project").value.trim(),
+      asset_set: $("modly-set").value.trim(), category: $("modly-category").value, target: $("modly-target").valueAsNumber,
     };
-    modlyRunning = true;
-    const fields = [...$("modly-form").querySelectorAll("input, select, button")];
-    for (const field of fields) field.disabled = true;
+    const targetAsset = lib.assets.find((asset) => asset.id === options.assetId);
+    const job = modlyJob = { options, form: modlyContext, name: targetAsset?.name || options.name, status: "running", message: "Starting Modly" };
+    $("dlg-modly").close();
+    renderModlyJobStatus();
+    renderGrid();
     try {
       const asset = await api.modlyGenerate(options);
-      $("dlg-modly").close();
-      await reload();
+      Object.assign(job, { status: "done", asset, name: asset.name, message: "Ready · " + fmt.format(asset.triangles) + " triangles" });
+      await reload().catch((error) => { renderGrid(); say(error.message); });
+      const current = selectedAsset();
+      if (current?.id === asset.id && state.view !== "modly-library") {
+        if (!state.media) renderPreview(current);
+        renderMedia(current);
+      }
+    } catch (error) {
+      Object.assign(job, { status: "error", message: error.message });
+      renderGrid();
+    } finally {
+      renderModlyJobStatus();
+    }
+  }
+
+  function setModlyProgress(bar) {
+    if (Number.isFinite(modlyJob?.progress)) bar.value = modlyJob.progress;
+    else bar.removeAttribute("value");
+  }
+
+  function renderModlyJobStatus() {
+    const job = modlyJob;
+    const running = job?.status === "running";
+    $("btn-modly").disabled = running;
+    $("modly-job").hidden = !job;
+    $("modly-job-name").textContent = job?.name || "Modly";
+    $("modly-job-message").textContent = job?.message || "";
+    $("modly-job-bar").hidden = !running;
+    setModlyProgress($("modly-job-bar"));
+    const action = $("modly-job-action");
+    action.hidden = running || !job;
+    action.textContent = job?.status === "error" ? "Retry…" : "Show model";
+    for (const indicator of $("grid").querySelectorAll(".modly-card-progress")) {
+      indicator.title = job?.message || "";
+      setModlyProgress(indicator.firstElementChild);
+    }
+  }
+
+  function showModlyJobResult() {
+    const job = modlyJob;
+    if (job?.status === "error") {
+      // The form still holds this run's settings unless another setup has replaced them.
+      if (job.form !== modlyContext) {
+        const asset = lib.assets.find((item) => item.id === job.options.assetId);
+        if (job.options.assetId && !asset) return;
+        openModly({ mode: job.options.mode, asset, image: job.options.image });
+        $("modly-name").value = job.options.name;
+        $("modly-project").value = job.options.project;
+        $("modly-sets").replaceChildren(...setChoices(job.options.project));
+        $("modly-set").value = job.options.asset_set;
+        $("modly-category").value = job.options.category;
+        $("modly-target").value = job.options.target;
+      } else $("dlg-modly").showModal();
+      pickResumeMesh(job.resumeMesh || job.options.resumeMesh, job.shapeRunId || job.options.shapeRunId);
+      $("modly-status").textContent = job.message;
+    } else if (job?.asset) {
       $("query").value = "";
       $("tris-filter").value = "";
-      setFilter({ project: asset.project, assetSet: asset.asset_set || "" });
-      select(asset.id);
-      const label = options.mode === "retexture" ? "Retextured " : options.mode === "regenerate" ? "Regenerated " : "Added ";
-      say(label + asset.name + " · " + fmt.format(asset.triangles) +
-        (options.mode === "retexture" ? " triangles" : " / " + fmt.format(options.target) + " target triangles"));
-    } catch (error) {
-      $("modly-status").textContent = error.message + (modlyContext?.resumeMesh ? " The GLB is ready for another Optimize and texture attempt." : "");
-    } finally {
-      modlyRunning = false;
-      $("modly-progress").hidden = true;
-      for (const field of fields) field.disabled = false;
-      $("modly-start").disabled = !modlyImage;
+      setFilter({ project: job.asset.project, assetSet: job.asset.asset_set || "" });
+      select(job.asset.id);
     }
   }
 
@@ -444,7 +494,27 @@
   }
 
   // ── Grid ──
-  function card(a) {
+  function modlyCardProgress() {
+    const bar = el("progress", { max: 100, "aria-label": "Current Modly stage" });
+    setModlyProgress(bar);
+    return el("span", { class: "modly-card-progress", title: modlyJob.message }, bar);
+  }
+
+  function pendingModlyCard() {
+    const { options, name } = modlyJob;
+    const { words, tags, files } = queryParts();
+    const hay = [name, options.category, options.project, options.asset_set].join(" ").toLowerCase();
+    if (!["all", "models", "unapproved"].includes(state.view) || state.kind === "texture" ||
+      (state.project && state.project !== options.project) || (state.category && state.category !== options.category) ||
+      (state.assetSet && state.assetSet.toLowerCase() !== options.asset_set.toLowerCase()) ||
+      state.source || state.tag || tags.length || files.length || !words.every((word) => hay.includes(word))) return null;
+    return el("article", { class: "card modly-pending-card" },
+      el("div", { class: "thumb model" }, el("img", { src: toUrl(options.image), alt: "" }), modlyCardProgress()),
+      el("div", { class: "card-body" }, el("span", { class: "card-name", title: name }, name),
+        el("span", { class: "card-sub" }, "Generating with Modly")));
+  }
+
+  function card(a, generating) {
     const src = thumbUrl(a);
     const d = decision(a);
     const sub = a.kind === "model" ? (a.triangles ? fmt.format(a.triangles) + " tris · " : "") + cats(a).join(", ") : cats(a).join(", ") + " · " + Object.keys(a.maps || {}).length + " maps";
@@ -475,7 +545,8 @@
       el("div", { class: "thumb " + a.kind },
         src ? el("img", { src, alt: "", loading: "lazy", decoding: "async" }) : el("span", { class: "ph" }, a.kind === "model" ? "rendering…" : "loading…"),
         d !== "unreviewed" || needsFix(a) ? el("span", { class: "badge " + d }, needsFix(a) && d === "unreviewed" ? "Flagged" : DECISION_LABEL[d]) : null,
-        a.group ? el("span", { class: "badge group", title: "Linked variants" }, "×" + groupOf(a).length) : null),
+        a.group ? el("span", { class: "badge group", title: "Linked variants" }, "×" + groupOf(a).length) : null,
+        generating ? modlyCardProgress() : null),
       el("div", { class: "card-body" }, el("span", { class: "card-name", title: a.name }, a.name), el("span", { class: "card-sub" }, sub)));
     return node;
   }
@@ -492,7 +563,16 @@
     if (showRequests) { renderRequests(); $("count").textContent = ""; return; }
     const list = results();
     $("count").textContent = fmt.format(list.length);
-    const cards = list.slice(0, state.limit).map(card);
+    const displayed = list.slice(0, state.limit);
+    const running = modlyJob?.status === "running";
+    const target = running && lib.assets.find((asset) => asset.id === modlyJob.options.assetId);
+    const activeCard = target && (displayed.find((asset) => asset.id === target.id) ||
+      (target.group && displayed.find((asset) => asset.group === target.group)));
+    const cards = displayed.map((asset) => card(asset, asset === activeCard));
+    if (running && modlyJob.options.mode === "generate") {
+      const pending = pendingModlyCard();
+      if (pending) cards.unshift(pending);
+    }
     if (list.length > state.limit) cards.push(el("button", { class: "card", type: "button", onclick: () => { state.limit += PAGE; renderGrid(); } },
       el("div", { class: "thumb" }, el("span", { class: "ph" }, "Show " + Math.min(PAGE, list.length - state.limit) + " more"))));
     $("grid").replaceChildren(...cards);
@@ -525,16 +605,71 @@
     $("modly-library-refresh").disabled = !root || busy;
     const query = $("modly-library-query").value.trim().toLowerCase();
     const filtered = query ? models.filter((model) => model.relative.toLowerCase().includes(query)) : models;
+    modlyThumbnailObserver?.disconnect();
+    modlyThumbnailQueue.clear();
     const rows = filtered.slice(0, modlyLibrary.limit).map((model) => el("button", {
       type: "button", class: "modly-library-row", "aria-pressed": String(selected?.file === model.file), disabled: busy,
       onclick: () => previewModlyModel(model),
-    }, el("span", {}, base(model.file)), el("span", { class: "hint" }, bytes(model.size)), el("small", { class: "hint" }, model.relative)));
+    }, modlyThumbnail(model), el("span", { class: "modly-library-model-name" }, base(model.file)),
+    el("span", { class: "hint" }, bytes(model.size)), el("small", { class: "hint" }, model.relative)));
     if (filtered.length > rows.length) rows.push(el("button", { type: "button",
       onclick: () => { modlyLibrary.limit += 150; renderModlyLibrary(); } }, "Show more models"));
     $("modly-library-models").replaceChildren(...rows);
     $("modly-library-status").textContent = busy ? "Reading model folder…" : missing ? "The folder is unavailable." : !root
       ? "Choose a Modly output folder to review its GLB files."
       : filtered.length ? fmt.format(filtered.length) + " models to review" : "No matching models to review.";
+  }
+
+  function modlyThumbnail(model) {
+    const tile = el("span", { class: "modly-library-thumb", "aria-hidden": "true" }, "3D");
+    const key = model.file + "\0" + model.file_stamp;
+    const showModel = () => {
+      tile.textContent = "3D";
+      const cached = modlyThumbnailCache.get(key);
+      if (cached) tile.replaceChildren(el("img", { src: cached, alt: "" }));
+      if (modlyThumbnailCache.has(key)) return;
+      modlyThumbnailRows.set(tile, { model, key });
+      modlyThumbnailObserver ||= new IntersectionObserver((entries) => {
+        for (const { target, isIntersecting } of entries) {
+          if (isIntersecting && target.isConnected) modlyThumbnailQueue.add(target);
+          else modlyThumbnailQueue.delete(target);
+        }
+        renderModlyThumbnails();
+      }, { root: $("modly-library-models"), rootMargin: "160px" });
+      modlyThumbnailObserver.observe(tile);
+    };
+    if (model.source_image) {
+      const src = toUrl(model.source_image) + "?v=" + encodeURIComponent(model.source_image_stamp);
+      tile.replaceChildren(el("img", { src, alt: "", loading: "lazy", onerror: showModel }));
+    } else showModel();
+    return tile;
+  }
+
+  async function renderModlyThumbnails() {
+    if (renderingModlyThumbnail) return;
+    renderingModlyThumbnail = true;
+    try {
+      while (modlyThumbnailQueue.size && state.view === "modly-library") {
+        const tile = modlyThumbnailQueue.values().next().value;
+        modlyThumbnailQueue.delete(tile);
+        modlyThumbnailObserver.unobserve(tile);
+        if (!tile.isConnected) continue;
+        const { model, key } = modlyThumbnailRows.get(tile);
+        if (!modlyThumbnailCache.has(key)) {
+          let preview = null;
+          try { preview = URL.createObjectURL(await thumbForModel({ ...model, preview_token: model.file_stamp }, $("modly-thumb-stage"))); }
+          catch { /* Leave the model icon if the GLB cannot be rendered. */ }
+          modlyThumbnailCache.set(key, preview);
+          if (modlyThumbnailCache.size > 200) {
+            const [oldKey, oldPreview] = modlyThumbnailCache.entries().next().value;
+            if (oldPreview) URL.revokeObjectURL(oldPreview);
+            modlyThumbnailCache.delete(oldKey);
+          }
+        }
+        const preview = modlyThumbnailCache.get(key);
+        if (preview && tile.isConnected) tile.replaceChildren(el("img", { src: preview, alt: "" }));
+      }
+    } finally { renderingModlyThumbnail = false; }
   }
 
   async function refreshModlyLibrary(choose = false) {
@@ -564,9 +699,21 @@
   function clearModlyPreview() {
     modlyLibrary.ticket++;
     modlyLibrary.selected = modlyLibrary.details = null;
+    showModlyReference(null);
     $("modly-library-preview").replaceChildren();
     $("modly-library-empty").hidden = false;
     $("modly-library-details").hidden = true;
+  }
+
+  function showModlyReference(file, expected) {
+    modlyLibrary.sourceImage = file;
+    const thumb = $("modly-library-source-thumb");
+    const label = $("modly-library-source-name");
+    label.textContent = file ? base(file) : expected ? "Could not find " + base(expected) : "No source image found";
+    label.title = file || "";
+    thumb.hidden = !file;
+    if (file) thumb.src = toUrl(file);
+    else thumb.removeAttribute("src");
   }
 
   function renderModlyDestinations(defaultProject = false) {
@@ -584,10 +731,13 @@
     $("modly-library-empty").hidden = true;
     $("modly-library-details").hidden = false;
     $("modly-library-approve").disabled = true;
+    $("modly-library-pick-image").disabled = true;
     $("modly-library-name").value = model.name;
+    $("modly-library-tags").value = "";
     $("modly-library-review-status").textContent = "";
     $("modly-library-stats").textContent = "Reading GLB…";
     $("modly-library-preview").replaceChildren();
+    showModlyReference(null);
     $("modly-library-category").replaceChildren(...info.categories.model.map((category) => el("option", { value: category }, category)));
     renderModlyDestinations(true);
     renderModlyLibrary();
@@ -595,6 +745,8 @@
       const item = await api.inspectModlyLibraryModel(model.file);
       if (ticket !== modlyLibrary.ticket) return;
       modlyLibrary.details = item;
+      showModlyReference(item.source_images[0] || null, item.expected_image);
+      $("modly-library-pick-image").disabled = false;
       $("modly-library-preview").replaceChildren(modelViewer(toUrl(item.file) + "?v=" + encodeURIComponent(item.file_stamp), { alt: model.name }));
       $("modly-library-category").value = item.category;
       const sizes = [...new Set(item.textures.filter((t) => t.width && t.height).map((t) => t.width + "×" + t.height))];
@@ -615,7 +767,8 @@
     if (!item || modlyLibrary.busy) return;
     const options = { file: item.file, size: item.size, file_stamp: item.file_stamp, name: $("modly-library-name").value,
       project: $("modly-library-project").value, asset_set: $("modly-library-series").value,
-      category: $("modly-library-category").value };
+      category: $("modly-library-category").value, source_image: modlyLibrary.sourceImage,
+      tags: $("modly-library-tags").value.split(",").map((tag) => tag.trim()).filter(Boolean) };
     const approve = $("modly-library-approve");
     const status = $("modly-library-review-status");
     approve.disabled = modlyLibrary.busy = true;
@@ -625,7 +778,7 @@
       modlyLibrary.models = modlyLibrary.models.filter((a) => a.file !== modlyLibrary.selected?.file && a.file !== item.file);
       clearModlyPreview();
       await reload();
-      say("Approved and added " + asset.name + " to " + asset.project + ".");
+      say("Added " + base(asset.file) + " to " + asset.project + ".");
     } catch (error) {
       status.textContent = error.message;
       approve.disabled = !modlyLibrary.details;
@@ -1352,6 +1505,16 @@
     $("modly-library-choose").addEventListener("click", () => refreshModlyLibrary(true));
     $("modly-library-refresh").addEventListener("click", () => refreshModlyLibrary());
     $("modly-library-query").addEventListener("input", () => { modlyLibrary.limit = 150; renderModlyLibrary(); });
+    $("modly-library-pick-image").addEventListener("click", async () => {
+      if (!modlyLibrary.details || modlyLibrary.busy) return;
+      const ticket = modlyLibrary.ticket;
+      try {
+        const file = await api.modlyPickImage();
+        if (file && modlyLibrary.ticket === ticket) showModlyReference(file);
+      } catch (error) {
+        if (modlyLibrary.ticket === ticket) $("modly-library-review-status").textContent = error.message;
+      }
+    });
     $("modly-library-project").addEventListener("input", () => renderModlyDestinations());
     $("modly-library-approval").addEventListener("submit", approveModlyModel);
     $("btn-import").addEventListener("click", () => {
@@ -1410,14 +1573,13 @@
     });
     $("modly-clear-mesh").addEventListener("click", () => pickResumeMesh(null));
     $("modly-close").addEventListener("click", () => $("dlg-modly").close());
-    $("dlg-modly").addEventListener("cancel", (e) => { if (modlyRunning) e.preventDefault(); });
+    $("modly-job-action").addEventListener("click", showModlyJobResult);
     api.onModlyProgress(({ stage, progress, detail, resumeMesh, shapeRunId }) => {
-      if (resumeMesh && modlyContext) pickResumeMesh(resumeMesh, shapeRunId);
-      const bar = $("modly-progress");
-      bar.hidden = false;
-      if (typeof progress === "number") bar.value = progress;
-      else bar.removeAttribute("value");
-      $("modly-status").textContent = detail ? stage + " · " + detail : stage;
+      if (modlyJob?.status !== "running") return;
+      if (resumeMesh) Object.assign(modlyJob, { resumeMesh, shapeRunId });
+      modlyJob.progress = progress;
+      modlyJob.message = detail ? stage + " · " + detail : stage;
+      renderModlyJobStatus();
     });
     $("org-change").addEventListener("click", async () => { const r = await call(api.organizeRoot); if (r) fillOrganize(); });
     $("org-undo").addEventListener("click", async () => {
@@ -1593,25 +1755,24 @@
   // ── Thumbnails: rendered once per file version, cached in the data folder ──
   const THUMB_VER = 2; // bump to re-render every thumbnail once
 
-  async function thumbForModel(a) {
-    const stage = $("thumb-stage");
+  async function thumbForModel(a, stage = $("thumb-stage")) {
     const src = modelUrl(a);
-    const mv = el("model-viewer", { "environment-image": "neutral", exposure: "1.05", "shadow-intensity": "0", "interaction-prompt": "none", "camera-orbit": "35deg 70deg auto" });
+    const mv = el("model-viewer", { "environment-image": "neutral", exposure: "1.05", "shadow-intensity": "0", "interaction-prompt": "none", "camera-orbit": "35deg 70deg auto", loading: "eager" });
     stage.replaceChildren(mv);
-    await new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error("timeout")), 30000 + Math.round((a.size || 0) / 1e6) * 2000); // big files load longer
-      // Only accept the load event of this exact file (a previous model can still be finishing).
-      const onLoad = () => { if (mv.src === src && mv.loaded) { clearTimeout(t); mv.removeEventListener("load", onLoad); resolve(); } };
-      mv.addEventListener("load", onLoad);
-      mv.addEventListener("error", () => { clearTimeout(t); reject(new Error("load error")); }, { once: true });
-      mv.src = src;
-    });
-    await mv.updateComplete;
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 250))));
-    if (mv.src !== src || !mv.isConnected) throw new Error("stale render");
-    const blob = await mv.toBlob({ mimeType: "image/png", idealAspect: false });
-    stage.replaceChildren();
-    return blob;
+    try {
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error("timeout")), 30000 + Math.round((a.size || 0) / 1e6) * 2000); // big files load longer
+        // Only accept the load event of this exact file (a previous model can still be finishing).
+        const onLoad = () => { if (mv.src === src && mv.loaded) { clearTimeout(t); mv.removeEventListener("load", onLoad); resolve(); } };
+        mv.addEventListener("load", onLoad);
+        mv.addEventListener("error", () => { clearTimeout(t); reject(new Error("load error")); }, { once: true });
+        mv.src = src;
+      });
+      await mv.updateComplete;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 250))));
+      if (mv.src !== src || !mv.isConnected) throw new Error("stale render");
+      return await mv.toBlob({ mimeType: "image/png", idealAspect: false });
+    } finally { stage.replaceChildren(); }
   }
 
   async function saveThumbnail(a, blob) {
@@ -1624,7 +1785,7 @@
     current.thumb_mtime = current.mtime;
     current.thumb_ver = THUMB_VER;
     const img = $("grid").querySelector('[data-id="' + CSS.escape(a.id) + '"] .thumb');
-    if (img) img.replaceChildren(el("img", { src: thumbUrl(current), alt: "" }), ...[...img.querySelectorAll(".badge")]);
+    if (img) img.replaceChildren(el("img", { src: thumbUrl(current), alt: "" }), ...img.querySelectorAll(".badge, .modly-card-progress"));
     if (thumbPriority === a.id) {
       thumbPriority = null;
       say("Updated the thumbnail for " + current.name + ".");

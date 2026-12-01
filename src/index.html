@@ -27,6 +27,12 @@
     <div class="import-row"><button id="btn-modly" class="primary" type="button">Modly MCP</button>
       <button id="btn-refresh" type="button" title="Scan imported folders for new and changed models">Refresh sources</button>
     </div>
+    <div id="modly-job" class="modly-job" hidden>
+      <strong id="modly-job-name"></strong>
+      <progress id="modly-job-bar" max="100" aria-label="Current Modly stage"></progress>
+      <p id="modly-job-message" class="hint" role="status"></p>
+      <button id="modly-job-action" type="button" class="quiet small" hidden></button>
+    </div>
     <nav class="side-scroll">
       <p class="side-heading">Library</p>
       <div id="views" class="nav-list"></div>
@@ -102,9 +108,19 @@
       <div id="modly-library-details" hidden>
         <div id="modly-library-preview" class="preview"></div>
         <p id="modly-library-stats" class="hint"></p>
+        <div class="modly-library-source">
+          <img id="modly-library-source-thumb" alt="Source image" hidden>
+          <div>
+            <span class="label">Source image</span>
+            <p id="modly-library-source-name" class="hint"></p>
+            <button id="modly-library-pick-image" type="button" class="small" disabled>Choose image…</button>
+          </div>
+        </div>
         <form id="modly-library-approval">
           <label for="modly-library-name">Model name</label>
           <input id="modly-library-name" type="text" maxlength="100" required>
+          <label for="modly-library-tags">Tags <span class="hint">(comma-separated)</span></label>
+          <input id="modly-library-tags" type="text" maxlength="500">
           <label for="modly-library-project">Destination project</label>
           <input id="modly-library-project" type="text" maxlength="100" list="modly-library-projects" required>
           <datalist id="modly-library-projects"></datalist>
@@ -175,6 +191,7 @@
 </div>
 
 <div id="thumb-stage" class="thumb-stage" aria-hidden="true"></div>
+<div id="modly-thumb-stage" class="thumb-stage" aria-hidden="true"></div>
 
 <dialog id="dlg-delete">
   <form id="delete-form" method="dialog">
@@ -268,7 +285,6 @@
       <span id="modly-mesh-name" class="hint"></span>
       <button id="modly-clear-mesh" type="button" hidden>Clear</button>
     </div>
-    <progress id="modly-progress" max="100" aria-label="Current Modly stage" hidden></progress>
     <p id="modly-status" role="status" aria-live="polite" class="hint"></p>
     <div class="dlg-foot">
       <button id="modly-close" type="button">Close</button>

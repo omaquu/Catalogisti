@@ -214,8 +214,8 @@ async function generate(options, report) {
       : await runWorkflow(mcp, image, target, report, delay, { resumeMesh: options.resumeMesh, shapeRunId: options.shapeRunId });
     report({ stage: "Registering GLB in Catalogisti", status: "running" });
     if (original) {
-      const current = store.findAsset(store.load(), original.id);
-      if (original.file !== current.file || original.mtime !== current.mtime) {
+      const current = store.load().assets.find((asset) => asset.id === original.id);
+      if (!current || original.file !== current.file || original.mtime !== current.mtime) {
         throw new Error("The model changed while Modly was running. The generated GLB is at " + result.file);
       }
     }
