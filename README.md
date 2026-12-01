@@ -74,14 +74,11 @@ and let AI agents use the same library through an MCP server.
 - **Modly MCP** runs in the background after you start a generation. The
   model card and sidebar show its progress while you browse. Open the finished
   model from the sidebar or retry a failed run with the previous settings.
-- **Generate PBR textures** uses the texture's albedo and local AI PBR Creator
-  installation at `C:\AI PBR Creator`. Pick another installation with **PBR
-  folder…**. Auto uses the texture's tags and then the source filename. An
-  explicit material choice also sets its material tag. The generated height,
-  normal, ORM and material-specific maps appear on the existing texture entry.
-  Use the Python environment that runs AI PBR Creator. Set
-  `CATALOGISTI_PBR_PYTHON` if that interpreter is outside `PATH` or the creator's
-  `.venv`. Depth inference uses the already cached model and runs offline.
+- **Generate PBR textures** runs the bundled AI PBR Creator on the texture's
+  albedo. Auto uses tags and then the source filename. An explicit material
+  choice also sets its material tag. Height, normal, ORM and material-specific
+  maps appear on the existing texture entry. The Windows release includes
+  Python and Depth Anything V2 Small for offline generation.
 - **Large view** keeps tags, categories, quality review, versions, maps and
   generation controls beside the full-size preview.
 - **Delete assets** from the grid with **Select assets → Delete selected**,
@@ -129,14 +126,22 @@ and let AI agents use the same library through an MCP server.
 ## Run
 
 Download `Catalogisti-<version>-portable.exe` from the Releases page and start it,
-or from source:
+or prepare a Windows source build with Node.js, 64-bit Python 3.12 and
+Visual Studio Build Tools with the C++ workload:
 
 ```powershell
-npm install
+npm ci
+python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchvision==0.23.0
+python -m pip install -r build/pbr-requirements.txt
+npm run pbr:prepare
 npm start
 ```
 
-Build the portable exe yourself with `npm run dist` (output in `dist/`).
+Build the portable exe with `npm run dist`, or use `npm run dist:dir` to run
+`Catalogisti.exe` from `dist/win-unpacked`. The build step stages Python, its
+libraries and Depth Anything V2 Small. The generated runtime and model files
+stay out of version control. Push a version tag to build and publish through
+the GitHub Release workflow.
 
 For generation, open Modly with Hunyuan Shape 2.1 and TRELLIS.2 installed.
 Catalogisti finds the installed `modly-cli-mcp` package under the npm prefix
@@ -189,6 +194,7 @@ client after updating the app to refresh the tool schemas.
 
 ```powershell
 npm test
+npm run pbr:verify # after pbr:prepare
 ```
 
 ## Licence

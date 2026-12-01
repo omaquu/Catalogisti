@@ -24,7 +24,6 @@ contextBridge.exposeInMainWorld("catalogisti", {
   modlyPickMesh: () => call("modly:pick-mesh"),
   modlyGenerate: (options) => call("modly:generate", options),
   onModlyProgress: (fn) => ipcRenderer.on("modly:progress", (_e, status) => fn(status)),
-  choosePbrFolder: () => call("pbr:choose"),
   generatePbr: (id, material) => call("pbr:generate", id, material),
   organizeUndo: () => call("organize:undo"),
   organizeRoot: () => call("organize:root"),

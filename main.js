@@ -15,6 +15,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const MCP_DIR = app.isPackaged ? path.join(process.resourcesPath, "mcp") : path.join(__dirname, "mcp");
+const PBR_RUNTIME = app.isPackaged ? path.join(process.resourcesPath, "pbr-runtime") : path.join(__dirname, "build", "pbr-runtime");
 const store = require(path.join(MCP_DIR, "store.js"));
 const modly = require(path.join(MCP_DIR, "modly.js"));
 const pbr = require(path.join(MCP_DIR, "pbr.js"));
@@ -206,30 +207,16 @@ app.whenReady().then(() => {
       modlyRunning = false;
     }
   });
-  handle("pbr:choose", async () => {
-    const current = pbr.status(store.load().settings);
-    const { filePaths } = await dialog.showOpenDialog(win, { title: "Choose the AI PBR Creator folder", defaultPath: current.folder,
-      properties: ["openDirectory"] });
-    if (!filePaths?.length) return null;
-    const selected = pbr.status({ pbr_creator: filePaths[0] });
-    if (!selected.available) throw new Error("Choose the AI PBR Creator folder that contains pbr_core.py.");
-    return mutate((lib) => {
-      (lib.settings ??= {}).pbr_creator = selected.folder;
-      return selected;
-    });
-  });
   handle("pbr:generate", async (id, material) => {
     if (pbrRunning) throw new Error("AI PBR Creator is already generating maps.");
     if (material !== "" && !pbr.MATERIALS.includes(material)) throw new Error("Choose a supported PBR material.");
     const lib = store.load();
-    const tool = pbr.status(lib.settings);
-    if (!tool.available) throw new Error("AI PBR Creator was not found. Use PBR folder… to choose its folder.");
     const asset = store.findAsset(lib, id);
     const source = store.pbrSource(asset);
     const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), "catalogisti-pbr-"));
     pbrRunning = true;
     try {
-      const result = await pbr.generate({ folder: tool.folder, source: source.file, outputDir,
+      const result = await pbr.generate({ runtimeDir: PBR_RUNTIME, source: source.file, outputDir,
         material: material || pbr.materialFromTags(asset.tags), tiling: asset.tiling });
       return store.savePbrMaps(id, source, result, material);
     } finally {
@@ -272,7 +259,7 @@ app.whenReady().then(() => {
   handle("library:clear", () => mutate((lib) => store.clearLibrary(lib)));
   handle("library:info", () => ({ dataDir: store.dataDir(), libraryFile: store.libraryPath(), mcp: mcpConfig(),
     categories: { model: store.MODEL_CATEGORIES, texture: store.TEXTURE_CATEGORIES }, flags: store.FLAGS, decisions: store.DECISIONS,
-    pbr: pbr.status(store.load().settings), pbrMaterials: pbr.MATERIALS,
+    pbr: { available: pbr.status(PBR_RUNTIME).available }, pbrMaterials: pbr.MATERIALS,
     textureLibrary: fs.existsSync("C:/TextureLibrary/catalog.json") ? "C:/TextureLibrary/catalog.json" : null }));
 
   handle("import:folder", async (kind) => {

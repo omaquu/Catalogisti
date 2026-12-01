@@ -1,4 +1,6 @@
 node_modules/
 dist/
+build/pbr-runtime*/
+__pycache__/
 *.log
 *.tmp

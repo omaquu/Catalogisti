@@ -1162,11 +1162,9 @@
     const hasAlbedo = !!(asset.maps ? asset.maps.albedo : asset.file);
     const currentRun = pbrRun?.id === asset.id ? pbrRun : null;
     $("pbr-generate").disabled = running || !info.pbr.available || !hasAlbedo;
-    $("pbr-folder").disabled = running;
-    $("pbr-folder").title = info.pbr.folder;
     $("pbr-progress").hidden = !currentRun?.running;
     const status = $("pbr-status");
-    status.textContent = currentRun?.message || (!info.pbr.available ? "Choose your AI PBR Creator folder." :
+    status.textContent = currentRun?.message || (!info.pbr.available ? "Catalogisti’s bundled PBR runtime is missing." :
       !hasAlbedo ? "An albedo image is required." : asset.pbr ? "Last generated as " + PBR_LABELS[asset.pbr.material] : "");
     status.hidden = !status.textContent;
   }
@@ -1630,12 +1628,6 @@
     $("pbr-material").replaceChildren(el("option", { value: "" }, "Auto (tags)"),
       ...info.pbrMaterials.map((material) => el("option", { value: material }, PBR_LABELS[material])));
     $("pbr-generate").addEventListener("click", generatePbr);
-    $("pbr-folder").addEventListener("click", async () => {
-      try {
-        const status = await api.choosePbrFolder();
-        if (status) { info.pbr = status; renderPbrControls(selectedAsset()); }
-      } catch (error) { say(error.message); }
-    });
     api.onModlyProgress(({ stage, progress, detail, resumeMesh, shapeRunId }) => {
       if (modlyJob?.status !== "running") return;
       if (resumeMesh) Object.assign(modlyJob, { resumeMesh, shapeRunId });

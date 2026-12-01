@@ -6,7 +6,6 @@ const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 
 const execFileAsync = promisify(execFile);
-const DEFAULT_FOLDER = "C:\\AI PBR Creator";
 const MAP_SUFFIXES = Object.freeze({ height: "_height.png", normal: "_n.png", orm: "_orm.png", emission: "_emission.png",
   sheen: "_sheen.png", sss: "_sss.png", translucency: "_translucency.png", flow: "_flow.png" });
 const ALIASES = new Map(Object.entries({
@@ -34,25 +33,27 @@ function materialFromTags(tags = []) {
   return "";
 }
 
-function status(settings) {
-  const folder = settings?.pbr_creator || DEFAULT_FOLDER;
-  try { return { folder, available: !!fs.statSync(path.join(folder, "pbr_core.py"), { throwIfNoEntry: false })?.isFile() }; }
-  catch { return { folder, available: false }; }
+function status(runtimeDir) {
+  const python = path.join(runtimeDir, "python.exe");
+  const modelDir = path.join(runtimeDir, "depth-model");
+  const files = [python, path.join(runtimeDir, "msvcp140.dll"),
+    ...["model.safetensors", "config.json", "preprocessor_config.json"].map((name) => path.join(modelDir, name))];
+  const available = files.every((file) => fs.existsSync(file));
+  return { available, python, modelDir };
 }
 
-async function generate({ folder, source, outputDir, material, tiling }) {
-  const core = path.join(folder, "pbr_core.py");
-  const localPython = path.join(folder, ".venv", "Scripts", "python.exe");
-  const python = process.env.CATALOGISTI_PBR_PYTHON || (fs.existsSync(localPython) ? localPython : "python");
+async function generate({ runtimeDir, source, outputDir, material, tiling }) {
+  const { available, python, modelDir } = status(runtimeDir);
+  if (!available) throw new Error("Catalogisti's bundled PBR runtime is missing. Keep the complete application folder together.");
   let stdout;
   try {
-    ({ stdout } = await execFileAsync(python, ["-B", path.join(__dirname, "pbr-catalog.py"), core, source, outputDir,
+    ({ stdout } = await execFileAsync(python, ["-I", "-B", "-X", "utf8", path.join(__dirname, "pbr-catalog.py"), modelDir, source, outputDir,
       material || "auto", typeof tiling === "boolean" ? String(tiling) : "auto"], {
       cwd: outputDir, windowsHide: true, timeout: 20 * 60 * 1000,
-      env: { ...process.env, PYTHONIOENCODING: "utf-8", HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1" },
+      env: { ...process.env, HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1", HF_HUB_DISABLE_TELEMETRY: "1" },
     }));
   } catch (error) {
-    if (error.code === "ENOENT") throw new Error("Python was not found. Use the same Python installation as AI PBR Creator or set CATALOGISTI_PBR_PYTHON.");
+    if (error.code === "ENOENT") throw new Error("Catalogisti could not start its bundled PBR runtime.");
     if (error.killed) throw new Error("AI PBR Creator timed out.");
     const detail = error.stderr?.trim().split(/\r?\n/).at(-1);
     throw new Error("AI PBR Creator failed" + (detail ? ": " + detail : "."));

@@ -18,8 +18,19 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
       - run: npm ci
       - run: npm test
+      - name: Install build-time PBR dependencies
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchvision==0.23.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install -r build/pbr-requirements.txt
+      - run: npm run pbr:prepare
+      - run: npm run pbr:verify
       - run: npx electron-builder --win portable --publish never
       - uses: softprops/action-gh-release@v2
         with:
@@ -27,6 +38,7 @@ jobs:
           generate_release_notes: true
           body: |
             Portable Windows build of Catalogisti — no installer, just run the exe.
+            AI PBR Creator and the offline Depth Anything V2 Small model are included.
             Windows may warn on first start because the exe is not code-signed.
 
             The library is saved in `%APPDATA%\Catalogisti\library`. Click **Agents** in the app
