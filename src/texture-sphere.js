@@ -34,9 +34,12 @@ function mount(container, maps, { depth = 0.035, shape = "sphere", tiles = 2 } =
     if (color) t.colorSpace = THREE.SRGBColorSpace;
     return t;
   };
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, metalness: 0 });
+  const Material = maps.sheen ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial;
+  const mat = new Material({ color: 0xffffff, roughness: 0.8, metalness: 0 });
   mat.map = load(maps.albedo, true);
   mat.normalMap = load(maps.normal);
+  if (maps.emission) { mat.emissive.set(0xffffff); mat.emissiveMap = load(maps.emission, true); }
+  if (maps.sheen) { mat.sheen = 1; mat.sheenColor.set(0xffffff); mat.sheenColorMap = load(maps.sheen); }
   if (maps.orm) {
     // Godot ORM order matches three.js: R = occlusion, G = roughness, B = metallic.
     const orm = load(maps.orm);
@@ -84,7 +87,8 @@ function mount(container, maps, { depth = 0.035, shape = "sphere", tiles = 2 } =
     dispose() {
       cancelAnimationFrame(raf); ro.disconnect();
       geometry.dispose();
-      for (const t of new Set([mat.map, mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.aoMap, mat.displacementMap])) t?.dispose();
+      for (const t of new Set([mat.map, mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.aoMap, mat.displacementMap,
+        mat.emissiveMap, mat.sheenColorMap])) t?.dispose();
       mat.dispose(); renderer.dispose(); renderer.forceContextLoss?.();
       el.remove();
     },

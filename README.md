@@ -74,6 +74,14 @@ and let AI agents use the same library through an MCP server.
 - **Modly MCP** runs in the background after you start a generation. The
   model card and sidebar show its progress while you browse. Open the finished
   model from the sidebar or retry a failed run with the previous settings.
+- **Generate PBR textures** uses the texture's albedo and local AI PBR Creator
+  installation at `C:\AI PBR Creator`. Pick another installation with **PBR
+  folder…**. Auto uses the texture's tags and then the source filename. An
+  explicit material choice also sets its material tag. The generated height,
+  normal, ORM and material-specific maps appear on the existing texture entry.
+  Use the Python environment that runs AI PBR Creator. Set
+  `CATALOGISTI_PBR_PYTHON` if that interpreter is outside `PATH` or the creator's
+  `.venv`. Depth inference uses the already cached model and runs offline.
 - **Delete assets** from the grid with **Select assets → Delete selected**,
   or use the Delete button beside a specific linked variant. Files stay on
   disk unless you choose the Recycle Bin. Refresh skips unchanged models

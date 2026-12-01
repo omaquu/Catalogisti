@@ -13,6 +13,7 @@ const os = require("os");
 const crypto = require("crypto");
 const embeddedMaps = require("./embedded-maps");
 const { createReferenceLookup } = require("./modly-reference");
+const { MAP_SUFFIXES: PBR_SUFFIXES, MATERIALS: PBR_MATERIALS } = require("./pbr");
 
 const SCHEMA = 2;
 
@@ -348,6 +349,11 @@ const MAP_SUFFIX = [
   ["ao", /[_\-. ](ao|occlusion|ambientocclusion)$/],
   ["height", /[_\-. ](height|disp|displacement|depth|bump|height16bit)$/],
   ["orm", /[_\-. ](orm|arm|mask)$/],
+  ["emission", /[_\-. ](emission|emissive)$/],
+  ["sheen", /[_\-. ]sheen$/],
+  ["sss", /[_\-. ]sss$/],
+  ["translucency", /[_\-. ]translucency$/],
+  ["flow", /[_\-. ]flow$/],
   ["albedo", /[_\-. ](albedo|diff|diffuse|basecolor|base_color|color|col|rgba|d)$/],
 ];
 
@@ -405,7 +411,7 @@ function importFolder(lib, root, { kind = "model", project, by = "app", refresh 
   const added = [], skipped = [];
   const known = new Set(lib.assets.flatMap((a) => kind === "model"
     ? [a.file, ...(a.locations || []), ...(a.versions || []).map((v) => v.file)]
-    : [a.file, ...(a.locations || []), ...Object.values(a.maps || {}), ...Object.values(a.texture_files || {}), ...referencesFor(a)]
+    : [a.file, ...(a.locations || []), ...Object.values(a.maps || {}), ...(a.pbr?.previous_maps || []), ...Object.values(a.texture_files || {}), ...referencesFor(a)]
   ).filter(Boolean).map((f) => path.resolve(f).toLowerCase()));
   const now = new Date().toISOString();
   if (kind === "model") {
@@ -1047,6 +1053,58 @@ function organizeTarget(a, root) {
   if (a.kind === "model") return path.join(project, "Assets", category, safeName(a.name), "Models");
   return path.join(project, kind, category, safeName(a.name));
 }
+
+function pbrSource(a) {
+  if (a.kind !== "texture") throw new Error("Select a texture to generate PBR maps.");
+  const file = a.maps ? a.maps.albedo : a.file;
+  const stat = file && IMAGE_EXT.has(path.extname(file).toLowerCase()) && fileStat(file);
+  if (!stat) throw new Error("This texture needs an existing albedo image.");
+  return { file, stamp: fileStamp(stat) };
+}
+
+function savePbrMaps(id, source, result, chosenMaterial) {
+  const lib = load();
+  const a = findAsset(lib, id);
+  const current = pbrSource(a);
+  if (!samePath(current.file, source.file) || current.stamp !== source.stamp) {
+    throw new Error("The source image changed while PBR maps were generating. Generate again with the current image.");
+  }
+  const entries = Object.entries(result.maps);
+  if (!entries.length || entries.some(([name]) => !Object.hasOwn(PBR_SUFFIXES, name))) throw new Error("No valid PBR maps were produced.");
+  const dir = organizeTarget(a, libraryRoot(lib));
+  const name = safeName(a.name);
+  fs.mkdirSync(dir, { recursive: true });
+  const taken = new Set(fs.readdirSync(dir).map((file) => file.toLowerCase()));
+  let stem = name;
+  for (let i = 2; entries.some(([type]) => taken.has((stem + PBR_SUFFIXES[type]).toLowerCase())); i++) stem = name + " " + i;
+
+  const copied = [];
+  const maps = {};
+  try {
+    for (const [type, from] of entries) {
+      const to = path.join(dir, stem + PBR_SUFFIXES[type]);
+      fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+      copied.push({ op: "copy", from, to });
+      maps[type] = to;
+    }
+    const active = { ...a.maps, albedo: source.file };
+    const priorMaps = new Set(a.pbr?.previous_maps || []);
+    for (const type of new Set([...(a.pbr?.generated_maps || []), ...Object.keys(maps)])) {
+      if (active[type]) priorMaps.add(active[type]);
+      delete active[type];
+    }
+    a.maps = { ...active, ...maps };
+    a.pbr = { material: result.material, generated_maps: Object.keys(maps), previous_maps: [...priorMaps] };
+    if (chosenMaterial) editTags(lib, a.id, [chosenMaterial], PBR_MATERIALS.filter((type) => type !== chosenMaterial));
+    a.updated = new Date().toISOString();
+    save(lib, "app");
+  } catch (error) {
+    reverseFileOps(copied);
+    throw error;
+  }
+  return { material: result.material, maps: Object.keys(maps) };
+}
+
 function cats(a) { return a.categories?.length ? a.categories : [a.category || "Other"]; }
 
 function freeName(dir, file, taken, name = path.basename(file)) {
@@ -1797,6 +1855,7 @@ function summary(a) {
     file: a.file, asset_set: assetSet(a) || undefined, texture_files: a.texture_files,
     group: a.group || undefined, triangles: a.kind === "model" ? a.triangles : undefined, rigged: a.kind === "model" ? a.rigged : undefined,
     maps: a.kind === "texture" ? Object.keys(a.maps || {}) : undefined,
+    pbr_material: a.pbr?.material,
     review: a.review?.decision || "unreviewed", flags: a.review?.flags || [], notes: a.review?.notes || "",
   };
 }
@@ -1881,7 +1940,7 @@ function updateRequest(lib, id, { status, note, asset_id } = {}, by = "agent") {
 
 module.exports = {
   SCHEMA, MODEL_CATEGORIES, TEXTURE_CATEGORIES, DECISIONS, FLAGS, MODEL_EXT, IMAGE_EXT,
-  setDataDir, dataDir, libraryPath, thumbsDir, load, save, mutate, emptyLibrary,
+  setDataDir, dataDir, libraryPath, thumbsDir, load, save, mutate, emptyLibrary, pbrSource, savePbrMaps,
   slugify, normTag, autoTags, classifyModel, classifyTexture, measureGlb, splitMap,
   importFolder, importTextureLibrary, addAsset, replaceFile, setCategory, editTags, setReview, updateAsset,
   assetSet, listAssetSets, registerAsset, assignAssetSet, refreshModel, refreshSources, refreshRiggedVariants,

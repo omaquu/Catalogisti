@@ -14,6 +14,7 @@
   let modlyImage = null;
   let modlyContext = null;
   let modlyJob = null;
+  let pbrRun = null;
   let thumbPriority = null;
   let selectingAssets = false;
   let ctrlSelection = false;
@@ -959,6 +960,7 @@
     if (resetPreview) renderPreview(a);
     else $("act-generate-image").hidden = !supportedImage(previewImage(a));
     renderMaps(a);
+    renderPbrControls(a);
     renderTags(a);
     renderMeta(a);
     if (resetPreview || !reviewDirty) renderReview(a);
@@ -1125,6 +1127,55 @@
           oninput: (e) => { state.depth = Number(e.target.value); spheres.get($("preview"))?.setDepth(state.depth); } })));
     }
     $("maps").replaceChildren(...items);
+  }
+
+  const PBR_LABELS = { surface: "Surface", object: "Object", metal: "Metal", foliage: "Foliage", skin: "Skin", cloth: "Cloth", hair: "Hair", liquid: "Liquid" };
+
+  function renderPbrControls(asset) {
+    const texture = asset?.kind === "texture";
+    $("pbr-controls").hidden = !texture;
+    if (!texture) return;
+    const profile = $("pbr-material");
+    if (profile.dataset.assetId !== asset.id) {
+      profile.dataset.assetId = asset.id;
+      profile.value = "";
+    }
+    const running = !!pbrRun?.running;
+    const hasAlbedo = !!(asset.maps ? asset.maps.albedo : asset.file);
+    const currentRun = pbrRun?.id === asset.id ? pbrRun : null;
+    $("pbr-generate").disabled = running || !info.pbr.available || !hasAlbedo;
+    $("pbr-folder").disabled = running;
+    $("pbr-folder").title = info.pbr.folder;
+    $("pbr-progress").hidden = !currentRun?.running;
+    const status = $("pbr-status");
+    status.textContent = currentRun?.message || (!info.pbr.available ? "Choose your AI PBR Creator folder." :
+      !hasAlbedo ? "An albedo image is required." : asset.pbr ? "Last generated as " + PBR_LABELS[asset.pbr.material] : "");
+    status.hidden = !status.textContent;
+  }
+
+  async function generatePbr() {
+    const asset = selectedAsset();
+    if (asset?.kind !== "texture" || pbrRun?.running) return;
+    const run = pbrRun = { id: asset.id, running: true, message: "Generating with AI PBR Creator…" };
+    renderPbrControls(asset);
+    try {
+      const { material, maps } = await api.generatePbr(asset.id, $("pbr-material").value);
+      run.message = PBR_LABELS[material] + " · " + maps.join(", ");
+      say("Generated " + maps.length + " PBR maps for " + asset.name + ".");
+      await reload();
+      const current = selectedAsset();
+      if (current?.id === asset.id && state.view !== "modly-library") {
+        if (!current.maps?.[state.mapView] && !["sphere", "tile"].includes(state.mapView)) state.mapView = "sphere";
+        renderPreview(current);
+        renderMaps(current);
+      }
+    } catch (error) {
+      run.message = error.message;
+      say(error.message);
+    } finally {
+      run.running = false;
+      renderPbrControls(selectedAsset());
+    }
   }
 
   function textureSummary(a) {
@@ -1574,6 +1625,15 @@
     $("modly-clear-mesh").addEventListener("click", () => pickResumeMesh(null));
     $("modly-close").addEventListener("click", () => $("dlg-modly").close());
     $("modly-job-action").addEventListener("click", showModlyJobResult);
+    $("pbr-material").replaceChildren(el("option", { value: "" }, "Auto (tags)"),
+      ...info.pbrMaterials.map((material) => el("option", { value: material }, PBR_LABELS[material])));
+    $("pbr-generate").addEventListener("click", generatePbr);
+    $("pbr-folder").addEventListener("click", async () => {
+      try {
+        const status = await api.choosePbrFolder();
+        if (status) { info.pbr = status; renderPbrControls(selectedAsset()); }
+      } catch (error) { say(error.message); }
+    });
     api.onModlyProgress(({ stage, progress, detail, resumeMesh, shapeRunId }) => {
       if (modlyJob?.status !== "running") return;
       if (resumeMesh) Object.assign(modlyJob, { resumeMesh, shapeRunId });
