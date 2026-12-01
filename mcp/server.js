@@ -16,7 +16,7 @@ const store = require("./store");
 const readline = require("readline");
 
 const AGENT = process.env.CATALOGISTI_AGENT || "agent";
-const VERSION = (() => { try { return require("../package.json").version; } catch { return "2.7.7"; } })();
+const VERSION = (() => { try { return require("../package.json").version; } catch { return "2.7.8"; } })();
 
 const str = (description) => ({ type: "string", description });
 const arr = (description) => ({ type: "array", items: { type: "string" }, description });

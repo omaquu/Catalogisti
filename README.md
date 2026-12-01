@@ -82,6 +82,8 @@ and let AI agents use the same library through an MCP server.
   Use the Python environment that runs AI PBR Creator. Set
   `CATALOGISTI_PBR_PYTHON` if that interpreter is outside `PATH` or the creator's
   `.venv`. Depth inference uses the already cached model and runs offline.
+- **Large view** keeps tags, categories, quality review, versions, maps and
+  generation controls beside the full-size preview.
 - **Delete assets** from the grid with **Select assets → Delete selected**,
   or use the Delete button beside a specific linked variant. Files stay on
   disk unless you choose the Recycle Bin. Refresh skips unchanged models

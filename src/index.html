@@ -138,10 +138,13 @@
       <div class="insp-head">
         <span id="insp-kind" class="kind-badge"></span>
         <input id="insp-name" class="name-input" aria-label="Asset name">
-        <button id="act-expand" type="button" class="small" title="Open a large view with all stats (or double-click the preview)" aria-label="Large view">⤢</button>
+        <button id="act-expand" type="button" class="small" title="Open large preview and asset controls" aria-label="Large view">⤢</button>
       </div>
-      <div id="preview" class="preview"></div>
-      <p id="preview-caption" class="preview-caption"></p>
+      <div id="preview-wrap" class="preview-wrap">
+        <div id="preview" class="preview"></div>
+        <progress id="insp-modly-progress" max="100" aria-label="Modly generation progress" hidden></progress>
+        <p id="preview-caption" class="preview-caption"></p>
+      </div>
       <button id="act-generate-image" type="button" class="small" hidden>Generate model from image…</button>
       <div id="maps" class="maps"></div>
       <div id="pbr-controls" class="field" hidden>
@@ -244,9 +247,12 @@
   </form>
 </dialog>
 
-<dialog id="dlg-view" class="big">
-  <div class="view-head"><h2 id="view-title"></h2><button id="view-close" type="button">Close</button></div>
-  <div class="view-body"><div id="view-stage" class="view-stage"></div><aside id="view-stats" class="view-stats"></aside></div>
+<dialog id="dlg-view" class="big" aria-labelledby="view-title">
+  <div class="view-head"><h2 id="view-title"></h2><button id="view-close" type="button" autofocus>Close</button></div>
+  <div class="view-body">
+    <div id="view-stage" class="view-stage"></div>
+    <aside id="view-controls" class="view-controls" aria-label="Asset controls"></aside>
+  </div>
 </dialog>
 
 <dialog id="dlg-organize">

@@ -351,7 +351,7 @@
     if (dlg.open || modlyJob?.status === "running") return;
     const existing = mode !== "generate";
     const retexture = mode === "retexture";
-    const context = { mode, assetId: existing ? current.id : undefined };
+    const context = { mode, assetId: existing ? current.id : undefined, sourceAssetId: image ? current?.id : undefined };
     modlyContext = context;
     $("modly-title").textContent = existing ? (retexture ? "Retexture " : "Regenerate ") + current.name
       : "Generate a model with Modly MCP";
@@ -385,13 +385,15 @@
   async function generateWithModly(event) {
     event.preventDefault();
     if (!modlyImage || modlyJob?.status === "running") return;
+    const { sourceAssetId, ...context } = modlyContext;
     const options = {
-      ...modlyContext,
+      ...context,
       image: modlyImage, name: $("modly-name").value.trim(), project: $("modly-project").value.trim(),
       asset_set: $("modly-set").value.trim(), category: $("modly-category").value, target: $("modly-target").valueAsNumber,
     };
     const targetAsset = lib.assets.find((asset) => asset.id === options.assetId);
-    const job = modlyJob = { options, form: modlyContext, name: targetAsset?.name || options.name, status: "running", message: "Starting Modly" };
+    const job = modlyJob = { options, sourceAssetId, form: modlyContext, name: targetAsset?.name || options.name,
+      status: "running", message: "Starting Modly" };
     $("dlg-modly").close();
     renderModlyJobStatus();
     renderGrid();
@@ -406,6 +408,7 @@
       }
     } catch (error) {
       Object.assign(job, { status: "error", message: error.message });
+      say(error.message);
       renderGrid();
     } finally {
       renderModlyJobStatus();
@@ -415,6 +418,16 @@
   function setModlyProgress(bar) {
     if (Number.isFinite(modlyJob?.progress)) bar.value = modlyJob.progress;
     else bar.removeAttribute("value");
+  }
+
+  function renderInspectorModlyProgress(asset = selectedAsset()) {
+    const bar = $("insp-modly-progress");
+    const job = modlyJob;
+    bar.hidden = !(asset && job?.status === "running" && asset.id === (job.options.assetId || job.sourceAssetId));
+    if (!bar.hidden) {
+      bar.title = job.message;
+      setModlyProgress(bar);
+    }
   }
 
   function renderModlyJobStatus() {
@@ -429,6 +442,7 @@
     const action = $("modly-job-action");
     action.hidden = running || !job;
     action.textContent = job?.status === "error" ? "Retry…" : "Show model";
+    renderInspectorModlyProgress();
     for (const indicator of $("grid").querySelectorAll(".modly-card-progress")) {
       indicator.title = job?.message || "";
       setModlyProgress(indicator.firstElementChild);
@@ -442,7 +456,8 @@
       if (job.form !== modlyContext) {
         const asset = lib.assets.find((item) => item.id === job.options.assetId);
         if (job.options.assetId && !asset) return;
-        openModly({ mode: job.options.mode, asset, image: job.options.image });
+        const source = lib.assets.find((item) => item.id === job.sourceAssetId);
+        openModly({ mode: job.options.mode, asset: asset || source || null, image: job.options.image });
         $("modly-name").value = job.options.name;
         $("modly-project").value = job.options.project;
         $("modly-sets").replaceChildren(...setChoices(job.options.project));
@@ -938,12 +953,15 @@
     $("modly-library-inspector").hidden = !showModly;
     if (showModly) {
       $("insp-empty").hidden = $("insp").hidden = true;
+      $("dlg-view").close();
       return;
     }
     const a = selectedAsset();
     $("insp-empty").hidden = !!a;
     $("insp").hidden = !a;
-    if (!a) return;
+    if (!a) { $("dlg-view").close(); return; }
+    if ($("dlg-view").open) $("view-title").textContent = a.name;
+    renderInspectorModlyProgress(a);
     $("insp-kind").textContent = a.kind;
     $("insp-kind").className = "kind-badge " + a.kind;
     $("act-clean").hidden = !(a.kind === "model" && /\.glb$/i.test(a.file));
@@ -1278,39 +1296,23 @@
     };
   }
 
-  // ── Large viewer with stats ──
+  // Keep the live inspector and preview together while changing their layout.
   function openBigView(a) {
     const dlg = $("dlg-view");
+    if (dlg.open) return;
     $("view-title").textContent = a.name;
-    const stage = $("view-stage");
-    disposeSphere(stage);
-    if (a.kind === "model") {
-      stage.replaceChildren(modelViewer(modelUrl(a, state.media?.type === "model" ? state.media.file : a.file), { "shadow-intensity": "1", "interaction-prompt-threshold": "800", alt: a.name }));
-    } else {
-      dlg.addEventListener("transitionend", () => {}, { once: true });
-      requestAnimationFrame(() => mountSphere(stage, a, "sphere"));
-    }
-    const stats = el("dl", { class: "meta" });
-    const add = (k, v) => { if (v !== undefined && v !== null && v !== "") stats.append(el("dt", {}, k), el("dd", {}, v)); };
-    add("Kind", a.kind === "model" ? "3D model" : "Texture set");
-    add("Categories", cats(a).join(", "));
-    if (a.kind === "model") {
-      add("Triangles", fmt.format(a.triangles || 0) + (a.source?.budget ? " (budget " + fmt.format(a.source.budget) + ")" : ""));
-      if (a.bounds) add("Size (m)", a.bounds.map((x) => x.toFixed(2)).join(" × "));
-      const summary = textureSummary(a);
-      add("Textures", typeof summary === "string" ? summary : summary.textContent.replace(" Shrink…", ""));
-    } else {
-      add("Maps", Object.keys(a.maps || {}).join(", "));
-      if (a.pixel_size) add("Pixels", a.pixel_size.join(" × "));
-    }
-    add("File size", a.size ? bytes(a.size) : "");
-    add("Tags", (a.tags || []).map((t) => "#" + t).join(" "));
-    add("Review", DECISION_LABEL[decision(a)] + ((a.review?.flags || []).length ? " · " + a.review.flags.map((f) => info.flags[f]).join("; ") : ""));
-    if (a.review?.notes) add("Notes", a.review.notes);
-    add("File", a.file);
-    $("view-stats").replaceChildren(stats);
+    $("view-stage").append($("preview-wrap"));
+    $("view-controls").append($("message"), $("insp"));
+    $("act-expand").hidden = true;
     dlg.showModal();
-    dlg.onclose = () => { disposeSphere(stage); stage.replaceChildren(); };
+  }
+
+  function restoreInspectorLayout() {
+    $("insp").insertBefore($("preview-wrap"), $("act-generate-image"));
+    $("inspector").append($("insp"));
+    $("grid-wrap").before($("message"));
+    $("act-expand").hidden = false;
+    if (selectedAsset() && state.view !== "modly-library") $("act-expand").focus({ preventScroll: true });
   }
 
   function promptDisclosure(prompt) {
@@ -1761,6 +1763,7 @@
     $("act-expand").addEventListener("click", () => { const a = selectedAsset(); if (a) openBigView(a); });
     $("preview").addEventListener("dblclick", () => { const a = selectedAsset(); if (a) openBigView(a); });
     $("view-close").addEventListener("click", () => $("dlg-view").close());
+    $("dlg-view").addEventListener("close", restoreInspectorLayout);
     $("act-show").addEventListener("click", () => { const a = selectedAsset(); if (a) api.showInFolder(a.file); });
     $("act-clean").addEventListener("click", () => { const a = selectedAsset(); if (a) openClean(a); });
     $("act-replace").addEventListener("click", async () => {
